@@ -1,653 +1,256 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-
-function makeCanvas(width, height) {
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  return canvas;
-}
+import { tube, place, sdf } from '../render/geo.js';
+import { makeSkeleton, createSculpt, creatureMaterial, noise3, mix, mix3, step01 } from '../entities/sculpt.js';
 
 /**
- * Deterministic lightweight hash for procedural canvas grain.
+ * First-person rig: gloved hands sculpted around the flashlight and the machete.
+ * Each hand/tool merges into a single mesh, 3 draw calls for the whole rig.
  */
-function hash2(x, y) {
-  const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
-  return s - Math.floor(s);
+
+const RIG = makeSkeleton({ root: [0, 0, 0, null] });
+const cone = (a, b, r0, r1, k = 0.02) => ({ ...sdf.cone(a, b, r0, r1, 0, k), bone: 'root' });
+const ball = (c, r, k = 0.02, rx = 0) => ({ ...sdf.ellipsoid(c, r, 0, k, false, rx), bone: 'root' });
+
+const leather = (x, y, z) => {
+  const n = noise3(x * 70, y * 70, z * 70) * 0.5 + noise3(x * 22, y * 22, z * 22) * 0.5;
+  const crease = step01(0.10, 0.0, Math.abs(noise3(x * 48 + 4, y * 48, z * 48)));
+  const c = mix3([0.074, 0.046, 0.030], [0.036, 0.023, 0.017], step01(-0.3, 0.4, n));
+  return [...mix3(c, [0.014, 0.009, 0.007], crease * 0.7), 0, mix(0.50, 0.78, step01(-0.3, 0.3, n)), 0.30];
+};
+const jacket = (x, y, z) => {
+  const n = 1 + noise3(x * 26, y * 26, z * 26) * 0.35;
+  return [0.034 * n, 0.041 * n, 0.036 * n, 0, 1, 1];
+};
+
+/** Sleeve + cuff from wrist `w` toward elbow `e`. */
+function forearm(S, w, e, seed) {
+  const dir = new THREE.Vector3(e[0] - w[0], e[1] - w[1], e[2] - w[2]);
+  const len = dir.length();
+  dir.normalize();
+  const pts = [];
+  const N = 22;
+  for (let i = 0; i <= N; i++) {
+    const v = i / N;
+    const fold = Math.sin(v * 38 + Math.sin(v * 13 + seed) * 2.2) * 0.0024 * (1 - v * 0.5);
+    const r = (i === 0 ? 0.031 : 0.0385) + v * 0.017 + (v < 0.12 ? 0.002 : fold);
+    pts.push([w[0] + dir.x * len * v, w[1] + dir.y * len * v, w[2] + dir.z * len * v, r]);
+  }
+  const g = tube(pts, { sides: 26, cap: true });
+  const p = g.attributes.position;
+  const n = g.attributes.normal;
+  for (let i = 0; i < p.count; i++) {
+    const d = noise3(p.getX(i) * 30 + seed, p.getY(i) * 30, p.getZ(i) * 30) * 0.0035;
+    p.setXYZ(i, p.getX(i) + n.getX(i) * d, p.getY(i) + n.getY(i) * d, p.getZ(i) + n.getZ(i) * d);
+  }
+  g.computeVertexNormals();
+  S.part(g, 'root', jacket);
+  // Knitted glove cuff peeking out of the sleeve
+  S.part(tube([0, 1, 2, 3, 4].map((i) => [w[0] - dir.x * 0.030 + dir.x * i * 0.010, w[1] - dir.y * 0.030 + dir.y * i * 0.010, w[2] - dir.z * 0.030 + dir.z * i * 0.010, 0.0275 + (i % 2) * 0.0014]), { sides: 22 }), 'root', [0.026, 0.021, 0.019, 0, 0.95, 0.8]);
 }
 
-/**
- * Normalize a BufferGeometry for safe merging with per-part vertex color tint.
- */
-function prepForMerge(rawGeo, colorHex, matrix = null) {
-  const g = rawGeo.index ? rawGeo.toNonIndexed() : rawGeo.clone();
-  if (matrix) g.applyMatrix4(matrix);
-  if (!g.attributes.normal) g.computeVertexNormals();
-
-  const count = g.attributes.position.count;
-  if (!g.attributes.uv) {
-    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+/** Finger curling around an axis. f(angle) -> centre point at that angle. */
+function curled(at, a0, a1, r, n = 7) {
+  const prims = [];
+  for (let i = 0; i < n; i++) {
+    const p = at(mix(a0, a1, i / n));
+    const q = at(mix(a0, a1, (i + 1) / n));
+    const knuckle = i === 2 || i === 4 ? 1.10 : 1;
+    prims.push(cone(p, q, r * (1 - i * 0.022) * knuckle, r * (1 - (i + 1) * 0.022), 0.004));
   }
+  return prims;
+}
 
-  for (const key of Object.keys(g.attributes)) {
-    if (key !== 'position' && key !== 'normal' && key !== 'uv') {
-      g.deleteAttribute(key);
-    }
+function leftArmGeometry() {
+  const S = createSculpt(RIG);
+  // Tool: axis along Z, lens toward -Z
+  const body = (x, y, z) => {
+    const w = step01(0.25, 0.6, noise3(x * 60, y * 60, z * 40));
+    return [mix(0.030, 0.12, w * 0.7), mix(0.032, 0.115, w * 0.7), mix(0.036, 0.11, w * 0.7), 0, mix(0.42, 0.30, w), 0.12];
+  };
+  const lathe = [
+    [0, 0.118], [0.0175, 0.118], [0.0195, 0.114], [0.0195, 0.088], [0.0215, 0.086], [0.0225, 0.080],
+    [0.0225, -0.070], [0.0240, -0.078], [0.0250, -0.092], [0.0330, -0.118], [0.0345, -0.128], [0.0345, -0.150], [0.0365, -0.153], [0.0365, -0.176], [0.0335, -0.178], [0.0325, -0.164], [0, -0.160],
+  ].map(([r, z]) => new THREE.Vector2(r, z));
+  const tool = new THREE.LatheGeometry(lathe, 34);
+  tool.rotateX(Math.PI / 2);
+  S.part(tool, 'root', (x, y, z) => (z < -0.155 && Math.hypot(x, y) < 0.0338 ? [1.0, 0.86, 0.62, 3.2, 0.2, 0] : body(x, y, z)));
+  for (let i = 0; i < 9; i++) S.part(place(new THREE.TorusGeometry(0.0226, 0.0013, 5, 30), 0, 0, 0.074 - i * 0.0055), 'root', body);
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * Math.PI * 2;
+    S.part(place(new THREE.BoxGeometry(0.0055, 0.0030, 0.018), Math.cos(a) * 0.0352, Math.sin(a) * 0.0352, -0.139, 0, 0, a + Math.PI / 2), 'root', body);
   }
+  S.part(place(new THREE.CapsuleGeometry(0.0058, 0.008, 4, 10), 0.0, 0.0235, -0.052, Math.PI / 2, 0, 0), 'root', [0.16, 0.022, 0.014, 0.15, 0.5, 0]);
+  // Hand: palm on the left, fingers pass underneath, thumb rides on top
+  const R = 0.0325;
+  const prims = [
+    ball([-0.0345, -0.004, 0.012], [0.0150, 0.0290, 0.0440], 0.02),
+    ball([-0.0270, 0.0180, 0.030], [0.0160, 0.0170, 0.0260], 0.02),
+    cone([-0.0340, -0.006, 0.040], [-0.0440, -0.024, 0.090], 0.0235, 0.0220, 0.03),
+    cone([-0.0280, 0.022, 0.030], [-0.0120, 0.0335, -0.004], 0.0125, 0.0112, 0.012),
+    cone([-0.0120, 0.0335, -0.004], [0.0010, 0.0330, -0.034], 0.0112, 0.0095, 0.006),
+  ];
+  [[-0.026, 0.0100], [-0.004, 0.0106], [0.018, 0.0102], [0.039, 0.0090]].forEach(([z, r], i) => {
+    prims.push(...curled((a) => [Math.cos(a) * R, Math.sin(a) * R, z - Math.sin((a - Math.PI) * 0.6) * 0.004], Math.PI * 1.02, Math.PI * (2.18 - i * 0.03), r));
+  });
+  S.flesh(prims, [-0.075, -0.060, -0.055], [0.055, 0.055, 0.100], 0.0036, leather, { soft: 0.02, detail: (x, y, z) => noise3(x * 90, y * 90, z * 90) * 0.0007 });
+  forearm(S, [-0.0440, -0.026, 0.094], [-0.115, -0.150, 0.420], 2);
+  return S.build();
+}
 
-  const col = new THREE.Color(colorHex);
-  const colors = new Float32Array(count * 3);
-  for (let i = 0; i < count; i++) {
-    colors[i * 3] = col.r;
-    colors[i * 3 + 1] = col.g;
-    colors[i * 3 + 2] = col.b;
+const HILT = new THREE.Matrix4().compose(new THREE.Vector3(-0.004, 0.015, -0.008), new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.34, 0.12, 0.08)), new THREE.Vector3(1, 1, 1));
+
+function rightArmGeometry() {
+  const S = createSculpt(RIG);
+  // Fist around the hilt (axis Y): palm on +X, fingers cross the front to -X
+  const R = 0.0280;
+  const prims = [
+    ball([0.0290, -0.010, 0.0080], [0.0145, 0.0440, 0.0290], 0.02),
+    ball([0.0180, 0.010, 0.0270], [0.0170, 0.0270, 0.0160], 0.02),
+    cone([0.0270, -0.018, 0.0240], [0.0330, -0.052, 0.0760], 0.0240, 0.0220, 0.03),
+    cone([0.0120, 0.024, 0.0300], [-0.0140, 0.0370, 0.0220], 0.0125, 0.0112, 0.012),
+    cone([-0.0140, 0.0370, 0.0220], [-0.0290, 0.0400, -0.0040], 0.0112, 0.0094, 0.006),
+  ];
+  [[0.0190, 0.0104], [-0.0030, 0.0109], [-0.0250, 0.0104], [-0.0460, 0.0092]].forEach(([y, r], i) => {
+    prims.push(...curled((a) => [Math.cos(a) * R, y - Math.sin(a * 0.5) * 0.004, -Math.sin(a) * R * 1.08], -0.08, Math.PI * (1.20 - i * 0.02), r));
+  });
+  S.flesh(prims, [-0.055, -0.085, -0.055], [0.070, 0.065, 0.095], 0.0036, leather, { soft: 0.02, detail: (x, y, z) => noise3(x * 90, y * 90, z * 90) * 0.0007 });
+  const elbow = new THREE.Vector3(0.115, -0.200, 0.400).applyMatrix4(HILT.clone().invert());
+  forearm(S, [0.0335, -0.055, 0.0800], elbow.toArray(), 5);
+  return S.build();
+}
+
+const BLADE_L = 0.43;
+/** Half-width profile: [spine x, edge x] along the blade, v in 0..1. */
+function bladeOutline(v) {
+  const spine = 0.0165 + v * 0.0035 - Math.max(0, v - 0.80) ** 1.6 * 0.42;
+  const belly = -0.0185 - Math.sin(Math.min(1, v * 1.12) * Math.PI * 0.62) * 0.0135;
+  const tip = Math.max(0, (v - 0.86) / 0.14);
+  return [spine, mix(belly, spine - 0.0004, tip ** 2.4)];
+}
+
+/** Hilt plus a blade running from y = 0.068; `keep` cuts it short with a torn edge. */
+function weaponGeometry(keep = 1) {
+  const S = createSculpt(RIG);
+  const rows = keep < 1 ? 14 : 64;
+  const cols = 14;
+  for (const face of [1, -1]) {
+    const pos = [];
+    const idx = [];
+    for (let r = 0; r <= rows; r++)
+      for (let c = 0; c <= cols; c++) {
+        const w = c / cols;
+        const tear = keep < 1 ? 1 - (0.32 + 0.32 * Math.abs(noise3(w * 7, 3.1, 1)) + (c % 3) * 0.10) : 1;
+        const v = (r / rows) * keep * tear;
+        const [sx, ex] = bladeOutline(v);
+        const nick = w > 0.98 ? Math.max(0, noise3(v * 70, 1, 7)) * 0.0016 : 0;
+        const x = mix(sx, ex, w) + nick;
+        const thick = 0.0021 * (w < 0.68 ? 1 : 1 - (w - 0.68) / 0.32) * (1 - v * 0.35);
+        const fuller = w > 0.12 && w < 0.34 && v < 0.62 ? 0.0007 : 0;
+        pos.push(x, 0.068 + v * BLADE_L, face * (thick - fuller));
+        if (r < rows && c < cols) {
+          const q = r * (cols + 1) + c;
+          if (face > 0) idx.push(q, q + cols + 1, q + 1, q + 1, q + cols + 1, q + cols + 2);
+          else idx.push(q, q + 1, q + cols + 1, q + 1, q + cols + 2, q + cols + 1);
+        }
+      }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    S.part(g, 'root', (x, y, z) => {
+      const v = (y - 0.068) / BLADE_L;
+      const [sx, ex] = bladeOutline(v);
+      const w = (x - sx) / (ex - sx || 1);
+      const n = noise3(x * 46, y * 26, face * 3) * 0.6 + noise3(x * 130, y * 90, face * 5) * 0.4;
+      const ground = step01(0.66, 0.74, w);
+      const rust = step01(-0.10, 0.42, n + (1 - ground) * 0.24 - ground * 0.42);
+      const blood = step01(0.25, 0.42, noise3(x * 30 + 9, y * 13, 2)) * step01(0.45, 0.85, v) * 0.85;
+      let c = mix3([0.105, 0.112, 0.120], [0.27, 0.28, 0.29], ground);
+      c = mix3(c, [0.115, 0.044, 0.018], rust * 0.92);
+      c = mix3(c, [0.060, 0.006, 0.005], blood);
+      return [...c, 0, mix(mix(0.34, 0.22, ground), 0.85, rust * (1 - blood)), 0.45];
+    });
   }
-  g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  rawGeo.dispose();
+  // Riveted hardwood grip with leather lacing
+  const wood = (x, y, z) => {
+    const n = noise3(x * 120, y * 14, z * 120);
+    const c = mix3([0.105, 0.052, 0.026], [0.048, 0.025, 0.014], step01(-0.4, 0.4, n));
+    return [...c, 0, 0.62, 0.25];
+  };
+  const grip = tube([[0.000, 0.068, 0, 0.0150], [0.0005, 0.040, 0, 0.0158], [0.000, 0.005, 0, 0.0170], [-0.0010, -0.035, 0, 0.0160], [-0.0020, -0.066, 0, 0.0172], [-0.0060, -0.090, 0, 0.0205], [-0.0080, -0.101, 0, 0.0150]], { sides: 18, cap: true, smooth: 3 });
+  grip.scale(1, 1, 0.78);
+  S.part(grip, 'root', wood);
+  for (const y of [0.044, -0.012, -0.070]) S.part(place(new THREE.CylinderGeometry(0.0042, 0.0042, 0.0290, 10), 0, y, 0, Math.PI / 2, 0, 0), 'root', [0.26, 0.19, 0.10, 0, 0.35, 0]);
+  for (let i = 0; i < 6; i++) S.part(place(new THREE.TorusGeometry(0.0170, 0.0024, 6, 20).scale(1, 0.80, 1), 0, 0.036 - i * 0.0046, 0, Math.PI / 2 + 0.12, 0, 0), 'root', [0.050, 0.032, 0.021, 0, 0.8, 0.4]);
+  S.part(place(new THREE.BoxGeometry(0.050, 0.0075, 0.0200), -0.001, 0.0690, 0), 'root', [0.120, 0.070, 0.045, 0, 0.55, 0.6]);
+  return S.build();
+}
+
+function slashGeometry() {
+  // Crescent whose colour fades to black at both ends and inner rim (additive)
+  const g = new THREE.RingGeometry(0.13, 0.36, 40, 6, -0.95, 1.85);
+  const p = g.attributes.position;
+  const col = new Float32Array(p.count * 3);
+  for (let i = 0; i < p.count; i++) {
+    const r = (Math.hypot(p.getX(i), p.getY(i)) - 0.13) / 0.23;
+    const a = (Math.atan2(p.getY(i), p.getX(i)) + 0.95) / 1.85;
+    const k = Math.pow(r, 2.2) * step01(1.0, 0.86, r) * Math.pow(Math.sin(Math.PI * Math.min(1, Math.max(0, a))), 1.4);
+    col.fill(k, i * 3, i * 3 + 3);
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
   return g;
 }
 
-function makeMatrix(pos, rot = null, scale = null) {
-  const q = new THREE.Quaternion();
-  if (rot) q.setFromEuler(new THREE.Euler(rot[0], rot[1], rot[2]));
-  const s = scale ? new THREE.Vector3(scale[0], scale[1], scale[2]) : new THREE.Vector3(1, 1, 1);
-  return new THREE.Matrix4().compose(new THREE.Vector3(pos[0], pos[1], pos[2]), q, s);
+/** Soft shockwave: bright leading edge trailing off to nothing (additive). */
+function pulseGeometry() {
+  const g = new THREE.RingGeometry(0.03, 0.095, 56, 8);
+  const p = g.attributes.position;
+  const col = new Float32Array(p.count * 3);
+  for (let i = 0; i < p.count; i++) {
+    const r = (Math.hypot(p.getX(i), p.getY(i)) - 0.03) / 0.065;
+    col.fill(Math.pow(r, 5) * step01(1.0, 0.86, r) * 1.6, i * 3, i * 3 + 3);
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
 }
 
-function mergeParts(parts) {
-  const merged = mergeGeometries(parts, false);
-  for (const p of parts) p.dispose();
-  if (!merged) {
-    throw new Error('Failed to merge viewmodel geometries');
-  }
-  return merged;
-}
-
-function createFlashlightBodyTextures() {
-  const colorCanvas = makeCanvas(256, 256);
-  const bumpCanvas = makeCanvas(256, 256);
-  const c = colorCanvas.getContext('2d');
-  const b = bumpCanvas.getContext('2d');
-
-  const baseGrad = c.createLinearGradient(0, 0, 256, 0);
-  baseGrad.addColorStop(0, '#2a3038');
-  baseGrad.addColorStop(0.5, '#4b5562');
-  baseGrad.addColorStop(1, '#242930');
-  c.fillStyle = baseGrad;
-  c.fillRect(0, 0, 256, 256);
-
-  b.fillStyle = '#808080';
-  b.fillRect(0, 0, 256, 256);
-
-  // Horizontal knurled grip ribs
-  for (let y = 36; y < 214; y += 8) {
-    c.fillStyle = y % 16 === 0 ? 'rgba(10,12,15,0.58)' : 'rgba(165,178,194,0.22)';
-    c.fillRect(0, y, 256, 4);
-    b.fillStyle = y % 16 === 0 ? '#323232' : '#d2d2d2';
-    b.fillRect(0, y, 256, 4);
-  }
-
-  // Fine vertical cross-knurling grooves on center barrel
-  for (let x = 0; x < 256; x += 6) {
-    c.fillStyle = 'rgba(0,0,0,0.16)';
-    c.fillRect(x, 60, 2, 130);
-    b.fillStyle = '#555555';
-    b.fillRect(x, 60, 2, 130);
-  }
-
-  // Edge scratches and subtle worn steel highlights
-  for (let i = 0; i < 120; i++) {
-    const x = hash2(i, 1.3) * 256;
-    const y = hash2(i, 7.9) * 256;
-    const len = 6 + hash2(i, 3.7) * 26;
-    c.strokeStyle = i % 3 === 0 ? 'rgba(205,216,228,0.22)' : 'rgba(12,14,16,0.3)';
-    c.lineWidth = 1;
-    c.beginPath();
-    c.moveTo(x, y);
-    c.lineTo(x + len * (hash2(i, 9.1) - 0.5), y + len * 0.25);
-    c.stroke();
-  }
-
-  const map = new THREE.CanvasTexture(colorCanvas);
-  map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.ClampToEdgeWrapping;
-  map.colorSpace = THREE.SRGBColorSpace;
-
-  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
-  bumpMap.wrapS = THREE.RepeatWrapping;
-  bumpMap.wrapT = THREE.ClampToEdgeWrapping;
-
-  return { map, bumpMap };
-}
-
-function createWrapHandleTextures() {
-  const colorCanvas = makeCanvas(256, 256);
-  const bumpCanvas = makeCanvas(256, 256);
-  const c = colorCanvas.getContext('2d');
-  const b = bumpCanvas.getContext('2d');
-
-  // Lighter neutral base so per-part vertex colors differentiate leather wrap vs iron guard
-  c.fillStyle = '#c8bfb8';
-  c.fillRect(0, 0, 256, 256);
-  b.fillStyle = '#606060';
-  b.fillRect(0, 0, 256, 256);
-
-  for (let i = 0; i < 80; i++) {
-    const x = hash2(i, 2.2) * 256;
-    c.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.12)' : 'rgba(40,32,26,0.22)';
-    c.fillRect(x, 0, 2 + hash2(i, 5.1) * 4, 256);
-  }
-
-  // Diagonal wrapped cord / tattered leather bands
-  for (let y = -64; y < 320; y += 22) {
-    c.strokeStyle = 'rgba(42,36,32,0.72)';
-    c.lineWidth = 13;
-    c.beginPath();
-    c.moveTo(0, y);
-    c.lineTo(256, y + 36);
-    c.stroke();
-
-    c.strokeStyle = 'rgba(218,204,192,0.68)';
-    c.lineWidth = 7;
-    c.beginPath();
-    c.moveTo(0, y - 2);
-    c.lineTo(256, y + 34);
-    c.stroke();
-
-    b.strokeStyle = '#d4d4d4';
-    b.lineWidth = 10;
-    b.beginPath();
-    b.moveTo(0, y - 2);
-    b.lineTo(256, y + 34);
-    b.stroke();
-
-    b.strokeStyle = '#242424';
-    b.lineWidth = 4;
-    b.beginPath();
-    b.moveTo(0, y + 7);
-    b.lineTo(256, y + 43);
-    b.stroke();
-  }
-
-  for (let i = 0; i < 160; i++) {
-    const x = hash2(i, 11.1) * 256;
-    const y = hash2(i, 13.7) * 256;
-    const r = 1 + hash2(i, 17.3) * 3.5;
-    c.fillStyle = 'rgba(18,14,12,0.24)';
-    c.beginPath();
-    c.arc(x, y, r, 0, Math.PI * 2);
-    c.fill();
-  }
-
-  const map = new THREE.CanvasTexture(colorCanvas);
-  map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.RepeatWrapping;
-  map.colorSpace = THREE.SRGBColorSpace;
-
-  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
-  bumpMap.wrapS = THREE.RepeatWrapping;
-  bumpMap.wrapT = THREE.RepeatWrapping;
-
-  return { map, bumpMap };
-}
-
-function createBladeTextures() {
-  const w = 256;
-  const h = 512;
-  const colorCanvas = makeCanvas(w, h);
-  const roughCanvas = makeCanvas(w, h);
-  const bumpCanvas = makeCanvas(w, h);
-  const c = colorCanvas.getContext('2d');
-  const r = roughCanvas.getContext('2d');
-  const b = bumpCanvas.getContext('2d');
-
-  // u=0 is cutting edge (left), u=1 is blunt spine (right)
-  const metalGrad = c.createLinearGradient(0, 0, w, 0);
-  metalGrad.addColorStop(0.0, '#c2c8ce');
-  metalGrad.addColorStop(0.14, '#7f878f');
-  metalGrad.addColorStop(0.35, '#4c5156');
-  metalGrad.addColorStop(0.82, '#343638');
-  metalGrad.addColorStop(1.0, '#2a221d');
-  c.fillStyle = metalGrad;
-  c.fillRect(0, 0, w, h);
-
-  const roughGrad = r.createLinearGradient(0, 0, w, 0);
-  roughGrad.addColorStop(0.0, '#444444');
-  roughGrad.addColorStop(0.18, '#777777');
-  roughGrad.addColorStop(1.0, '#b5b5b5');
-  r.fillStyle = roughGrad;
-  r.fillRect(0, 0, w, h);
-
-  b.fillStyle = '#808080';
-  b.fillRect(0, 0, w, h);
-
-  for (let i = 0; i < 240; i++) {
-    const y = hash2(i, 4.1) * h;
-    const x0 = hash2(i, 8.7) * w * 0.4;
-    const len = 30 + hash2(i, 12.2) * 180;
-    c.strokeStyle = i % 2 === 0 ? 'rgba(205,212,220,0.08)' : 'rgba(18,16,15,0.16)';
-    c.lineWidth = 1 + hash2(i, 2.9);
-    c.beginPath();
-    c.moveTo(x0, y);
-    c.lineTo(x0 + len, y + (hash2(i, 6.4) - 0.5) * 4);
-    c.stroke();
-  }
-
-  for (let i = 0; i < 190; i++) {
-    const bias = Math.pow(hash2(i, 19.3), 0.72);
-    const x = 24 + bias * (w - 24);
-    const y = hash2(i, 23.1) * h;
-    const rx = 5 + hash2(i, 29.7) * 24;
-    const ry = 4 + hash2(i, 31.3) * 20;
-    const rustShade = hash2(i, 37.9);
-    c.fillStyle =
-      rustShade > 0.65
-        ? 'rgba(116,46,20,0.48)'
-        : rustShade > 0.3
-          ? 'rgba(84,34,18,0.52)'
-          : 'rgba(54,22,16,0.45)';
-    c.beginPath();
-    c.ellipse(x, y, rx, ry, hash2(i, 41.1) * Math.PI, 0, Math.PI * 2);
-    c.fill();
-
-    r.fillStyle = 'rgba(235,235,235,0.55)';
-    r.beginPath();
-    r.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
-    r.fill();
-
-    b.fillStyle = rustShade > 0.5 ? 'rgba(55,55,55,0.4)' : 'rgba(185,185,185,0.22)';
-    b.beginPath();
-    b.ellipse(x, y, rx * 0.7, ry * 0.7, 0, 0, Math.PI * 2);
-    b.fill();
-  }
-
-  for (let i = 0; i < 42; i++) {
-    const x = hash2(i, 53.2) * w * 0.72;
-    const y = 120 + hash2(i, 59.8) * (h - 140);
-    const rad = 4 + hash2(i, 61.3) * 18;
-    c.fillStyle = 'rgba(72,14,15,0.34)';
-    c.beginPath();
-    c.ellipse(x, y, rad, rad * 1.4, hash2(i, 67.1) * Math.PI, 0, Math.PI * 2);
-    c.fill();
-  }
-
-  const notchYs = [105, 195, 290, 385, 445];
-  for (let i = 0; i < notchYs.length; i++) {
-    const ny = notchYs[i];
-    const depth = 12 + (i % 3) * 6;
-    c.fillStyle = '#0e0c0b';
-    c.beginPath();
-    c.moveTo(0, ny - 5);
-    c.lineTo(depth, ny);
-    c.lineTo(0, ny + 7);
-    c.closePath();
-    c.fill();
-    b.fillStyle = '#101010';
-    b.beginPath();
-    b.moveTo(0, ny - 6);
-    b.lineTo(depth + 2, ny);
-    b.lineTo(0, ny + 8);
-    b.closePath();
-    b.fill();
-  }
-
-  const map = new THREE.CanvasTexture(colorCanvas);
-  map.colorSpace = THREE.SRGBColorSpace;
-  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
-  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
-
-  return { map, roughnessMap, bumpMap };
-}
-
-/**
- * Single vertical atlas CanvasTexture packing 4 progressive crack bands (bottom -> top)
- * so all blade cracks (front + back) render in 1 single draw call.
- */
-function createCrackAtlasTexture() {
-  const w = 128;
-  const h = 512;
-  const canvas = makeCanvas(w, h);
-  const c = canvas.getContext('2d');
-  c.clearRect(0, 0, w, h);
-
-  // Canvas Y goes top(0)..bottom(512); UV v=0 is bottom (band 0), v=1 is top (band 3)
-  for (let band = 0; band < 4; band++) {
-    const yBase = h - (band + 1) * 128;
-    let x = 4;
-    let y = yBase + 54 + hash2(band + 1, 1.7) * 20;
-    const pts = [[x, y]];
-    for (let i = 1; i <= 5; i++) {
-      x += 18 + hash2(band + 1, i * 3.1) * 10;
-      y += (hash2(band + 1, i * 7.7) - 0.5) * 32;
-      pts.push([x, Math.max(yBase + 14, Math.min(yBase + 114, y))]);
-    }
-
-    c.lineCap = 'round';
-    c.lineJoin = 'round';
-    c.strokeStyle = 'rgba(18, 10, 8, 0.96)';
-    c.lineWidth = 7.5;
-    c.beginPath();
-    c.moveTo(pts[0][0], pts[0][1]);
-    for (let i = 1; i < pts.length; i++) c.lineTo(pts[i][0], pts[i][1]);
-    c.stroke();
-
-    c.strokeStyle = 'rgba(255, 200, 155, 0.98)';
-    c.lineWidth = 2.4;
-    c.beginPath();
-    c.moveTo(pts[0][0], pts[0][1]);
-    for (let i = 1; i < pts.length; i++) c.lineTo(pts[i][0], pts[i][1]);
-    c.stroke();
-
-    const branch = pts[2];
-    c.strokeStyle = 'rgba(18, 10, 8, 0.92)';
-    c.lineWidth = 3.5;
-    c.beginPath();
-    c.moveTo(branch[0], branch[1]);
-    c.lineTo(branch[0] + 22, branch[1] + (band % 2 === 0 ? -24 : 24));
-    c.stroke();
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-function createCrackAtlasMaterial(tex) {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uCrackTex: { value: tex },
-      uWearCount: { value: 0.0 },
-      uStressColor: { value: new THREE.Color(0x9e2a2b) },
-      uStressGlow: { value: 0.0 },
-    },
-    vertexShader: /* glsl */ `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform sampler2D uCrackTex;
-      uniform float uWearCount;
-      uniform vec3 uStressColor;
-      uniform float uStressGlow;
-      varying vec2 vUv;
-      void main() {
-        float band = floor(vUv.y * 4.0);
-        if (band >= uWearCount) discard;
-        vec4 tex = texture2D(uCrackTex, vUv);
-        if (tex.a < 0.16) discard;
-        float core = smoothstep(0.32, 0.72, tex.r);
-        vec3 col = mix(vec3(0.06, 0.03, 0.025), mix(vec3(0.38, 0.16, 0.12), uStressColor * 1.9, uStressGlow), core);
-        gl_FragColor = vec4(col, tex.a);
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-  });
-}
-
-function createFabricTexture() {
-  const canvas = makeCanvas(128, 128);
-  const c = canvas.getContext('2d');
-  c.fillStyle = '#c8c8c8';
-  c.fillRect(0, 0, 128, 128);
-  for (let y = 0; y < 128; y += 3) {
-    c.fillStyle = y % 6 === 0 ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.14)';
-    c.fillRect(0, y, 128, 1.5);
-  }
-  for (let x = 0; x < 128; x += 4) {
-    c.fillStyle = 'rgba(0,0,0,0.1)';
-    c.fillRect(x, 0, 1, 128);
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-function createMacheteBladeGeometry() {
-  const shape = new THREE.Shape();
-  shape.moveTo(-0.017, 0.0);
-  shape.lineTo(0.016, 0.0);
-  shape.quadraticCurveTo(0.019, 0.14, 0.018, 0.25);
-  shape.quadraticCurveTo(0.017, 0.3, 0.004, 0.325);
-  shape.lineTo(-0.006, 0.338);
-  shape.quadraticCurveTo(-0.034, 0.24, -0.025, 0.11);
-  shape.lineTo(-0.02, 0.092);
-  shape.lineTo(-0.023, 0.08);
-  shape.lineTo(-0.017, 0.0);
-
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: 0.0038,
-    bevelEnabled: true,
-    bevelThickness: 0.0011,
-    bevelSize: 0.0009,
-    bevelSegments: 2,
-    curveSegments: 10,
-  });
-  geo.translate(0, 0, -0.0019);
-
-  const pos = geo.attributes.position;
-  const uv = geo.attributes.uv;
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    if (x < minX) minX = x;
-    if (x > maxX) maxX = x;
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
-  }
-  const spanX = Math.max(0.001, maxX - minX);
-  const spanY = Math.max(0.001, maxY - minY);
-  for (let i = 0; i < pos.count; i++) {
-    uv.setXY(i, (pos.getX(i) - minX) / spanX, (pos.getY(i) - minY) / spanY);
-  }
-  uv.needsUpdate = true;
-  geo.computeVertexNormals();
-  return geo;
-}
-
-function createSnappedStumpGeometry() {
-  const shape = new THREE.Shape();
-  shape.moveTo(-0.017, 0.0);
-  shape.lineTo(0.016, 0.0);
-  shape.lineTo(0.016, 0.048);
-  shape.lineTo(0.007, 0.036);
-  shape.lineTo(0.001, 0.068);
-  shape.lineTo(-0.008, 0.041);
-  shape.lineTo(-0.018, 0.056);
-  shape.closePath();
-
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: 0.004,
-    bevelEnabled: true,
-    bevelThickness: 0.0008,
-    bevelSize: 0.0006,
-    bevelSegments: 1,
-  });
-  geo.translate(0, 0, -0.002);
-  geo.computeVertexNormals();
-  return geo;
-}
-
-function createVolumetricConeMaterial() {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uColor: { value: new THREE.Color(0xffe9c2) },
-      uIntensity: { value: 0.0 },
-      uTime: { value: 0.0 },
-    },
-    vertexShader: /* glsl */ `
-      varying vec2 vUv;
-      varying vec3 vNormalView;
-      varying vec3 vViewPos;
-      void main() {
-        vUv = uv;
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        vViewPos = -mvPos.xyz;
-        vNormalView = normalize(normalMatrix * normal);
-        gl_Position = projectionMatrix * mvPos;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform vec3 uColor;
-      uniform float uIntensity;
-      uniform float uTime;
-      varying vec2 vUv;
-      varying vec3 vNormalView;
-      varying vec3 vViewPos;
-      void main() {
-        float distFade = smoothstep(0.0, 0.72, vUv.y) * smoothstep(1.0, 0.88, vUv.y);
-        float nearBoost = smoothstep(0.2, 0.96, vUv.y) * 0.7 + 0.3;
-        vec3 vDir = normalize(vViewPos);
-        float rim = abs(dot(normalize(vNormalView), vDir));
-        float softEdge = pow(rim, 1.85);
-        float dust = 0.9 + 0.1 * sin(vUv.y * 28.0 - uTime * 2.2 + vUv.x * 18.0);
-        float alpha = distFade * nearBoost * softEdge * dust * uIntensity * 0.09;
-        gl_FragColor = vec4(uColor * (0.95 + 0.25 * vUv.y), alpha);
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    side: THREE.FrontSide,
-  });
-}
-
-/**
- * Procedural first-person viewmodel rig attached to the camera.
- * Merged same-material sub-geometries keep steady-state equipped cost at ~6 draw calls
- * (7 when cracked at durability 1..4; transient slash/pulse hidden at rest).
- */
 export function createViewmodel(camera) {
   const root = new THREE.Group();
-  root.name = 'player-viewmodel';
+  root.name = 'ViewmodelRoot';
   camera.add(root);
 
-  const disposables = {
-    geometries: [],
-    materials: [],
-    textures: [],
-  };
-
-  const trackGeo = (g) => {
-    disposables.geometries.push(g);
-    return g;
-  };
-  const trackMat = (m) => {
-    disposables.materials.push(m);
+  const armMat = creatureMaterial('cloth', { triplanar: 7 });
+  const weaponMat = creatureMaterial('rust', { triplanar: 5, metalness: 0.45, wear: true });
+  const beam = armMat.userData.u.uGlow;
+  const blade = weaponMat.userData.u;
+  const lit = [armMat.userData.u, blade];
+  const rig = (geometry, material, parent) => {
+    const m = new THREE.Mesh(geometry, material);
+    m.receiveShadow = true;
+    m.frustumCulled = false;
+    parent.add(m);
     return m;
   };
-  const trackTex = (t) => {
-    disposables.textures.push(t);
-    return t;
-  };
 
-  // --- Shared procedural textures & materials ---
-  const flashTex = createFlashlightBodyTextures();
-  trackTex(flashTex.map);
-  trackTex(flashTex.bumpMap);
-
-  const wrapTex = createWrapHandleTextures();
-  trackTex(wrapTex.map);
-  trackTex(wrapTex.bumpMap);
-
-  const bladeTex = createBladeTextures();
-  trackTex(bladeTex.map);
-  trackTex(bladeTex.roughnessMap);
-  trackTex(bladeTex.bumpMap);
-
-  const crackTex = trackTex(createCrackAtlasTexture());
-  const fabricTex = trackTex(createFabricTexture());
-
-  const handMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      map: fabricTex,
-      vertexColors: true,
-      roughness: 0.9,
-      metalness: 0.04,
-    })
-  );
-
-  // =========================================================================
-  // LEFT HAND — LANTERNA TÁTICA (3 steady-state draw calls max: metal, hand, cone)
-  // =========================================================================
+  // LEFT HAND — LANTERNA TÁTICA
   const leftHandRoot = new THREE.Group();
-  leftHandRoot.position.set(-0.27, -0.22, -0.36);
-  leftHandRoot.rotation.set(0.04, -0.06, 0.03);
   root.add(leftHandRoot);
-
   const flashPivot = new THREE.Group();
   leftHandRoot.add(flashPivot);
-
-  const flashMetalMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      map: flashTex.map,
-      bumpMap: flashTex.bumpMap,
-      bumpScale: 0.004,
-      vertexColors: true,
-      roughness: 0.42,
-      metalness: 0.84,
-    })
-  );
-
-  // Merge body, tailcap, 3 machined grip rings, flared bezel head & outer crown ring (7 -> 1 draw call)
-  const flashMetalParts = [
-    prepForMerge(new THREE.CylinderGeometry(0.024, 0.022, 0.21, 18), 0xd8e0ea, makeMatrix([0, 0, -0.02], [Math.PI / 2, 0, 0])),
-    prepForMerge(new THREE.CylinderGeometry(0.023, 0.021, 0.026, 16), 0x5d646e, makeMatrix([0, 0, 0.095], [Math.PI / 2, 0, 0])),
-    prepForMerge(new THREE.TorusGeometry(0.0245, 0.0032, 8, 18), 0x626973, makeMatrix([0, 0, 0.04])),
-    prepForMerge(new THREE.TorusGeometry(0.0245, 0.0032, 8, 18), 0x626973, makeMatrix([0, 0, 0.0])),
-    prepForMerge(new THREE.TorusGeometry(0.0245, 0.0032, 8, 18), 0x626973, makeMatrix([0, 0, -0.045])),
-    prepForMerge(new THREE.CylinderGeometry(0.036, 0.025, 0.056, 20), 0x5b626c, makeMatrix([0, 0, -0.145], [Math.PI / 2, 0, 0])),
-    prepForMerge(new THREE.TorusGeometry(0.0355, 0.0046, 8, 20), 0xe2e8f0, makeMatrix([0, 0, -0.172])),
-  ];
-  const flashMetalMesh = new THREE.Mesh(trackGeo(mergeParts(flashMetalParts)), flashMetalMat);
-  flashPivot.add(flashMetalMesh);
-
-  // Merge left sleeve, gloved palm & skin thumb (3 -> 1 draw call)
-  const leftHandParts = [
-    prepForMerge(
-      new THREE.CylinderGeometry(0.036, 0.046, 0.24, 12),
-      0x272f38,
-      makeMatrix([-0.025, -0.035, 0.16], [Math.PI / 2 + 0.22, -0.18, 0.08])
-    ),
-    prepForMerge(new THREE.BoxGeometry(0.056, 0.052, 0.068), 0x26211e, makeMatrix([-0.008, -0.012, 0.015])),
-    prepForMerge(
-      new THREE.CapsuleGeometry(0.009, 0.026, 4, 8),
-      0x9e7d69,
-      makeMatrix([0.021, 0.019, -0.01], [Math.PI / 2, 0, 0])
-    ),
-  ];
-  const leftHandMesh = new THREE.Mesh(trackGeo(mergeParts(leftHandParts)), handMat);
-  flashPivot.add(leftHandMesh);
-
-  // Subtle volumetric light cone at lens opening pointing along -Z
-  const coneLength = 6.8;
-  const coneGeo = trackGeo(new THREE.ConeGeometry(1.72, coneLength, 20, 1, true));
-  coneGeo.translate(0, -coneLength / 2, 0);
-  coneGeo.rotateX(Math.PI / 2);
-  const coneMat = trackMat(createVolumetricConeMaterial());
-  const volumetricCone = new THREE.Mesh(coneGeo, coneMat);
-  volumetricCone.position.set(0, 0, -0.17);
-  volumetricCone.renderOrder = 2;
-  volumetricCone.frustumCulled = false;
-  volumetricCone.visible = false;
-  flashPivot.add(volumetricCone);
+  rig(leftArmGeometry(), armMat, flashPivot);
 
   // Real Three.js SpotLight mounted forward on camera (no shadow map for 60 FPS)
-  const flashlightSpot = new THREE.SpotLight(0xffe9c2, 0, 46, 0.44, 0.55, 1.0);
+  const flashlightSpot = new THREE.SpotLight(0xffe9c2, 0, 52, 0.50, 0.75, 1.05);
   flashlightSpot.position.set(-0.14, -0.09, -0.3);
-  flashlightSpot.castShadow = false;
-  flashlightSpot.visible = false;
+  // Always "visible" with zero intensity when off: toggling light visibility would
+  // recompile every material in the scene.
+  flashlightSpot.castShadow = true;
+  flashlightSpot.shadow.mapSize.set(1024, 1024);
+  flashlightSpot.shadow.camera.near = 0.35;
+  flashlightSpot.shadow.camera.far = 46;
+  flashlightSpot.shadow.bias = -0.0012;
+  flashlightSpot.shadow.normalBias = 0.03;
+  flashlightSpot.shadow.autoUpdate = false;
   camera.add(flashlightSpot);
 
   const flashlightTarget = new THREE.Object3D();
@@ -655,123 +258,28 @@ export function createViewmodel(camera) {
   camera.add(flashlightTarget);
   flashlightSpot.target = flashlightTarget;
 
-  // Transient astral pulse halo on left hand (hidden except during [Q] pulse)
-  const pulseHaloGeo = trackGeo(new THREE.RingGeometry(0.03, 0.095, 20));
-  const pulseHaloMat = trackMat(
-    new THREE.MeshBasicMaterial({
-      color: 0xd99b43,
-      transparent: true,
-      opacity: 0,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    })
-  );
-  const pulseHalo = new THREE.Mesh(pulseHaloGeo, pulseHaloMat);
-  pulseHalo.position.set(0, 0.01, -0.18);
+  // Expanding ring fired from the left hand during [Q]
+  const pulseHaloMat = new THREE.MeshBasicMaterial({ color: 0xd99b43, vertexColors: true, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+  const pulseHalo = new THREE.Mesh(pulseGeometry(), pulseHaloMat);
+  pulseHalo.position.set(0, 0.01, -0.2);
   pulseHalo.visible = false;
   flashPivot.add(pulseHalo);
 
-  // =========================================================================
-  // RIGHT HAND — FACÃO ENFERRUJADO (3 draw calls intact / +1 when cracked)
-  // =========================================================================
+  // RIGHT HAND — FACÃO ENFERRUJADO
   const rightHandRoot = new THREE.Group();
-  rightHandRoot.position.set(0.29, -0.24, -0.37);
-  rightHandRoot.rotation.set(0.08, 0.14, -0.16);
   root.add(rightHandRoot);
-
   const rightPivot = new THREE.Group();
   rightHandRoot.add(rightPivot);
-
-  // Merge right sleeve, gripping fist & knuckles (3 -> 1 draw call)
-  const rightHandParts = [
-    prepForMerge(
-      new THREE.CylinderGeometry(0.036, 0.048, 0.26, 12),
-      0x272f38,
-      makeMatrix([0.028, -0.055, 0.145], [Math.PI / 2 + 0.28, 0.16, -0.08])
-    ),
-    prepForMerge(new THREE.BoxGeometry(0.06, 0.056, 0.072), 0x26211e, makeMatrix([0, -0.004, 0])),
-    prepForMerge(new THREE.BoxGeometry(0.056, 0.02, 0.026), 0x9e7d69, makeMatrix([-0.006, 0.02, -0.028])),
-  ];
-  const rightHandMesh = new THREE.Mesh(trackGeo(mergeParts(rightHandParts)), handMat);
-  rightPivot.add(rightHandMesh);
-
-  // Machete assembly attached to fist
-  const macheteGroup = new THREE.Group();
-  macheteGroup.position.set(-0.004, 0.015, -0.008);
-  macheteGroup.rotation.set(-0.34, 0.12, 0.08);
-  rightPivot.add(macheteGroup);
-
-  const hiltMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      map: wrapTex.map,
-      bumpMap: wrapTex.bumpMap,
-      bumpScale: 0.005,
-      vertexColors: true,
-      roughness: 0.8,
-      metalness: 0.26,
-    })
-  );
-  const bladeMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      map: bladeTex.map,
-      roughnessMap: bladeTex.roughnessMap,
-      bumpMap: bladeTex.bumpMap,
-      bumpScale: 0.0035,
-      roughness: 0.56,
-      metalness: 0.76,
-      emissive: new THREE.Color(0x000000),
-      emissiveIntensity: 0,
-    })
-  );
-
-  // Merge handle, pommel, crossguard & collar (4 -> 1 draw call)
-  const hiltParts = [
-    prepForMerge(new THREE.CylinderGeometry(0.0155, 0.0175, 0.135, 14), 0x5c3e2b, makeMatrix([0, -0.012, 0], null, [0.82, 1, 1.15])),
-    prepForMerge(new THREE.CylinderGeometry(0.019, 0.014, 0.018, 12), 0x4b3328, makeMatrix([0, -0.084, 0], null, [0.85, 1, 1.15])),
-    prepForMerge(new THREE.BoxGeometry(0.072, 0.011, 0.024), 0x4f3529, makeMatrix([-0.003, 0.058, 0])),
-    prepForMerge(new THREE.BoxGeometry(0.04, 0.018, 0.014), 0x473026, makeMatrix([-0.001, 0.068, 0])),
-  ];
-  const macheteHiltMesh = new THREE.Mesh(trackGeo(mergeParts(hiltParts)), hiltMat);
-  macheteGroup.add(macheteHiltMesh);
-
-  // Intact blade group (pivots at collar base for chip tilt)
-  const bladePivot = new THREE.Group();
-  bladePivot.position.set(0, 0.066, 0);
-  macheteGroup.add(bladePivot);
-
-  const bladeMesh = new THREE.Mesh(trackGeo(createMacheteBladeGeometry()), bladeMat);
-  bladePivot.add(bladeMesh);
-
-  // Single merged double-sided crack atlas mesh (8 -> 1 draw call; hidden at dur === 5)
-  const crackParts = [
-    prepForMerge(new THREE.PlaneGeometry(0.048, 0.27), 0xffffff, makeMatrix([-0.003, 0.165, 0.0037])),
-    prepForMerge(new THREE.PlaneGeometry(0.048, 0.27), 0xffffff, makeMatrix([-0.003, 0.165, -0.0037], [0, Math.PI, 0])),
-  ];
-  const crackMat = trackMat(createCrackAtlasMaterial(crackTex));
-  const crackMesh = new THREE.Mesh(trackGeo(mergeParts(crackParts)), crackMat);
-  crackMesh.visible = false;
-  bladePivot.add(crackMesh);
-
-  // Snapped jagged hilt stump shown when hasWeapon && weaponDurability <= 0 (mutually exclusive with bladePivot)
-  const stumpMesh = new THREE.Mesh(trackGeo(createSnappedStumpGeometry()), bladeMat);
-  stumpMesh.position.set(0, 0.066, 0);
+  const grip = new THREE.Group();
+  HILT.decompose(grip.position, grip.quaternion, grip.scale);
+  rightPivot.add(grip);
+  rig(rightArmGeometry(), armMat, grip);
+  const bladeMesh = rig(weaponGeometry(1), weaponMat, grip);
+  const stumpMesh = rig(weaponGeometry(0.30), weaponMat, grip);
   stumpMesh.visible = false;
-  macheteGroup.add(stumpMesh);
 
-  // Transient slash arc ribbon (hidden except during chop window)
-  const slashGeo = trackGeo(new THREE.RingGeometry(0.16, 0.34, 16, 1, -0.95, 1.85));
-  const slashMat = trackMat(
-    new THREE.MeshBasicMaterial({
-      color: 0xdbe6f2,
-      transparent: true,
-      opacity: 0,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    })
-  );
-  const slashArc = new THREE.Mesh(slashGeo, slashMat);
+  const slashMat = new THREE.MeshBasicMaterial({ color: 0xdbe6f2, vertexColors: true, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+  const slashArc = new THREE.Mesh(slashGeometry(), slashMat);
   slashArc.position.set(0.02, -0.02, -0.42);
   slashArc.rotation.set(0.18, 0.05, 0.72);
   slashArc.visible = false;
@@ -821,9 +329,8 @@ export function createViewmodel(camera) {
     root.visible = inGameplay;
 
     if (!inGameplay) {
-      flashlightSpot.visible = false;
       flashlightSpot.intensity = 0;
-      volumetricCone.visible = false;
+      flashlightSpot.shadow.autoUpdate = false;
       pulseHalo.visible = false;
       slashArc.visible = false;
       return;
@@ -892,14 +399,11 @@ export function createViewmodel(camera) {
     const beamFactor = Math.max(0, currentBeam * flicker);
     const activeSpot = beamFactor > 0.006;
 
-    flashlightSpot.visible = activeSpot;
-    flashlightSpot.intensity = activeSpot ? beamFactor * 24.5 : 0;
-
-    volumetricCone.visible = inv.hasFlashlight && beamFactor > 0.015;
-    if (volumetricCone.visible) {
-      coneMat.uniforms.uIntensity.value = beamFactor;
-      coneMat.uniforms.uTime.value = elapsed;
-    }
+    flashlightSpot.shadow.autoUpdate = activeSpot;
+    flashlightSpot.intensity = activeSpot ? beamFactor * 32 : 0;
+    beam.value = beamFactor;
+    // Light bouncing back from the beam keeps the hands readable in pitch dark
+    for (const u of lit) u.uFill.value.setRGB(0.10 + 0.34 * beamFactor, 0.14 + 0.26 * beamFactor, 0.21 + 0.15 * beamFactor);
 
     if (pulseFlash > 0) {
       pulseFlash = Math.max(0, pulseFlash - safeDt * 1.9);
@@ -924,33 +428,14 @@ export function createViewmodel(camera) {
       0.03 + sprintBlend * 0.16
     );
 
-    // --- Machete durability visuals (merged crack atlas, chip tilt, broken stump) ---
-    const hasBlade = Boolean(inv.hasWeapon && inv.weaponDurability > 0);
-    const isBroken = Boolean(inv.hasWeapon && inv.weaponDurability <= 0);
-    macheteGroup.visible = inv.hasWeapon || weaponRaise > 0.02;
-    bladePivot.visible = hasBlade;
-    stumpMesh.visible = isBroken;
-
-    if (hasBlade) {
-      const dur = inv.weaponDurability;
-      const maxDur = Math.max(1, inv.maxDurability || 5);
-      const wear = THREE.MathUtils.clamp((maxDur - dur) / Math.max(1, maxDur - 1), 0, 1);
-      const wobble = dur === 1 ? Math.sin(elapsed * 26.0) * 0.012 + Math.cos(elapsed * 41.0) * 0.008 : 0;
-      bladePivot.rotation.set(wear * 0.04, 0, wear * 0.09 + wobble);
-
-      const criticalPulse = dur === 1 ? 0.55 + 0.45 * Math.sin(elapsed * 9.5) : 0;
-      bladeMat.emissive.setHex(dur === 1 ? 0x6e1819 : 0x000000);
-      bladeMat.emissiveIntensity = dur === 1 ? 0.16 * criticalPulse : 0;
-
-      const wearCount = Math.max(0, Math.min(4, maxDur - dur));
-      crackMesh.visible = wearCount > 0;
-      if (crackMesh.visible) {
-        crackMat.uniforms.uWearCount.value = wearCount;
-        crackMat.uniforms.uStressGlow.value = dur === 1 ? criticalPulse : dur === 2 ? 0.28 : 0.05;
-      }
-    } else {
-      crackMesh.visible = false;
-    }
+    // --- Machete durability: notches, cracks and a dying red pulse on the last hit ---
+    const armed = inv.hasWeapon || weaponRaise > 0.02;
+    const dur = inv.weaponDurability;
+    bladeMesh.visible = armed && dur > 0;
+    stumpMesh.visible = Boolean(inv.hasWeapon && dur <= 0);
+    blade.uWear.value = Math.max(0, Math.min(4, (inv.maxDurability || 5) - dur));
+    blade.uWind2.value = dur === 1 ? 0.10 + 0.10 * Math.sin(elapsed * 9.5) : 0;
+    grip.rotation.z = 0.08 + (dur === 1 ? Math.sin(elapsed * 26.0) * 0.010 : 0);
 
     // --- Swing / Shove animation ---
     let swingPosX = 0;
@@ -1047,30 +532,29 @@ export function createViewmodel(camera) {
     flashRaise = 0;
     weaponRaise = 0;
     flashlightSpot.intensity = 0;
-    flashlightSpot.visible = false;
-    volumetricCone.visible = false;
     slashArc.visible = false;
     slashMat.opacity = 0;
     pulseHalo.visible = false;
     pulseHaloMat.opacity = 0;
-    crackMesh.visible = false;
-    bladePivot.rotation.set(0, 0, 0);
-    bladeMat.emissiveIntensity = 0;
+    blade.uWear.value = 0;
+    blade.uWind2.value = 0;
   }
 
   function dispose() {
     camera.remove(root);
     camera.remove(flashlightSpot);
     camera.remove(flashlightTarget);
-    for (const g of disposables.geometries) g.dispose();
-    for (const m of disposables.materials) m.dispose();
-    for (const t of disposables.textures) t.dispose();
+    root.traverse((m) => m.geometry?.dispose());
+    for (const m of [armMat, weaponMat, pulseHaloMat, slashMat]) m.dispose();
   }
 
   return {
     root,
     flashlightSpot,
     flashlightTarget,
+    setShadows(on) {
+      flashlightSpot.castShadow = on;
+    },
     update,
     triggerSwing,
     triggerPulse,

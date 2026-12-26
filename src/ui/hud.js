@@ -1,6 +1,8 @@
 import { CONFIG } from '../core/config.js';
 
-const MAX_TOASTS = 4;
+const MAX_TOASTS = 3;
+// Diagnóstico de desempenho: abra o jogo com ?fps na URL
+const SHOW_FPS = new URLSearchParams(window.location.search).has('fps');
 const TOAST_DEFAULT_DURATION = 3.6;
 const TOAST_EXIT_DURATION = 0.36;
 const COMPASS_HALF_SPAN_PX = 108;
@@ -172,7 +174,7 @@ export function createUI(rootEl, eventBus, actions = {}) {
       </div>
 
       <div class="hud-topright">
-        <div class="hud-fps" data-role="fps-badge">-- FPS</div>
+        <div class="hud-fps${SHOW_FPS ? '' : ' is-hidden'}" data-role="fps-badge">-- FPS</div>
         <div class="hud-pulse" data-role="pulse-box">
           <div class="hud-pulse__row">
             <span class="kbd">Q</span>
@@ -261,16 +263,14 @@ export function createUI(rootEl, eventBus, actions = {}) {
 
     <section class="title-overlay" data-role="title-overlay">
       <div class="title-card">
-        <p class="title-kicker">Sobrevivência Psicológica &middot; Ato I</p>
-        <h1 class="title-heading">ECOS DO VAZIO</h1>
-        <div class="title-rule" aria-hidden="true"><span class="title-rule__diamond"></span></div>
+        <h1 class="title-heading"><span class="title-heading__lead">Ecos do</span> <span class="title-heading__main">Vazio</span></h1>
         <p class="title-hook">
-          Você despertou sequestrado sob a lua fria de uma floresta sem saída.
-          Encontre o casebre adiante, arme-se e reúna os dez fragmentos para escapar do Vazio.
+          Você acordou numa floresta de onde ninguém sai.
+          Encontre o casebre, arme-se e reúna os dez fragmentos antes que eles encontrem você.
         </p>
         <div class="title-actions">
           <button id="start-game-btn" class="btn-editorial btn-editorial--primary" type="button">
-            ENTRAR NA FLORESTA
+            Entrar na floresta
           </button>
           <div data-role="title-quality-slot">
             <label class="quality-control" data-role="quality-control">
@@ -289,11 +289,10 @@ export function createUI(rootEl, eventBus, actions = {}) {
 
     <section class="pause-overlay is-hidden" data-role="pause-overlay" role="dialog" aria-modal="true" aria-label="Jogo pausado">
       <div class="pause-panel">
-        <p class="pause-panel__kicker">Interrupção</p>
-        <h2 class="pause-panel__title">PAUSA</h2>
+        <h2 class="pause-panel__title">Pausa</h2>
         <div class="pause-panel__buttons">
-          <button id="resume-btn" class="btn-editorial btn-editorial--primary" type="button">CONTINUAR</button>
-          <button id="restart-btn" class="btn-editorial btn-editorial--secondary" type="button">REINICIAR</button>
+          <button id="resume-btn" class="btn-editorial btn-editorial--primary" type="button">Continuar</button>
+          <button id="restart-btn" class="btn-editorial btn-editorial--secondary" type="button">Recomeçar do início</button>
         </div>
         <div class="pause-panel__quality" data-role="pause-quality-slot"></div>
         <div class="pause-controls">${buildControlsMarkup(true)}</div>
@@ -323,7 +322,7 @@ export function createUI(rootEl, eventBus, actions = {}) {
             <span class="end-stat__value" data-role="stat-notes">0</span>
           </div>
         </div>
-        <button id="play-again-btn" class="btn-editorial" type="button">JOGAR NOVAMENTE</button>
+        <button id="play-again-btn" class="btn-editorial" type="button">Jogar novamente</button>
       </div>
     </section>
 
@@ -333,7 +332,7 @@ export function createUI(rootEl, eventBus, actions = {}) {
         <h3 class="lore-parchment__title" data-role="lore-title"></h3>
         <p class="lore-parchment__body" data-role="lore-body"></p>
         <div class="lore-parchment__footer">
-          <button id="close-lore-btn" type="button">FECHAR [E / ESC]</button>
+          <button id="close-lore-btn" type="button">Fechar (E ou Esc)</button>
         </div>
       </article>
     </section>
@@ -504,6 +503,7 @@ export function createUI(rootEl, eventBus, actions = {}) {
     if (cache.screen !== screen) {
       cache.screen = screen;
       refs.titleOverlay.classList.toggle('is-hidden', screen !== 'title');
+      refs.toasts.classList.toggle('is-hidden', screen !== 'playing');
       refs.hudLayer.classList.toggle('is-hidden', screen !== 'playing');
       refs.pauseOverlay.classList.toggle('is-hidden', screen !== 'paused');
       refs.endOverlay.classList.toggle(
@@ -604,7 +604,7 @@ export function createUI(rootEl, eventBus, actions = {}) {
     const corruption = clamp01(progression.voidCorruption ?? 0);
 
     const damageOpacity = isPlaying
-      ? clamp01((player.damageFlash ?? 0) * 0.92 + (healthNorm < 0.35 ? (0.35 - healthNorm) * 0.95 : 0))
+      ? clamp01((player.damageFlash ?? 0) * 0.6 + (healthNorm < 0.35 ? (0.35 - healthNorm) * 0.95 : 0))
       : 0;
     refs.fxDamage.style.opacity = damageOpacity.toFixed(3);
 
@@ -618,11 +618,11 @@ export function createUI(rootEl, eventBus, actions = {}) {
 
     const crouchBoost = isPlaying && player.isCrouching ? 0.2 : 0;
     const vignetteOpacity = isPlaying
-      ? clamp01(0.32 + (1 - sanityNorm) * 0.42 + crouchBoost + corruption * 0.16)
-      : 0.28;
+      ? clamp01((1 - sanityNorm) * 0.3 + crouchBoost)
+      : 0;
     refs.fxVignette.style.opacity = vignetteOpacity.toFixed(3);
 
-    const bleedOpacity = isPlaying ? clamp01((corruption - 0.22) * 0.95) : 0;
+    const bleedOpacity = isPlaying ? clamp01((corruption - 0.22) * 0.3) : 0;
     refs.fxVoidBleed.style.opacity = bleedOpacity.toFixed(3);
 
     if (pulseFlashTimer > 0) {

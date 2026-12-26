@@ -1101,6 +1101,8 @@ export function createPlayerController(camera, scene, domElement, eventBus) {
   }
 
   return {
+    flashlight: viewmodel.flashlightSpot,
+    setShadows: viewmodel.setShadows,
     update,
     setPosition,
     setExternalInput,

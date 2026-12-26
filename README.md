@@ -41,7 +41,7 @@ Seu objetivo é explorar os dez marcos sombrios da floresta e reunir os **10 Fra
 
 ## Os 5 Arquétipos Creepypasta Procedurais
 
-Treze entidades patrulham e caçam pela floresta, todas modeladas, texturizadas (`CanvasTexture`), animadas (`SkinnedMesh`) e sonorizadas **100% em código**:
+Treze entidades patrulham e caçam pela floresta, todas esculpidas, animadas e sonorizadas **100% em código**. Cada uma é uma malha orgânica única com esqueleto próprio:
 
 1. **O Homem Esguio** (`slender` ×3) — Presença alta e silenciosa que persegue sob a névoa e pune olhares prolongados.
 2. **O Rastreador Pálido** (`rake` ×3) — Predador curvado e veloz, vulnerável a golpes e aparas no tempo certo.
@@ -53,10 +53,13 @@ Treze entidades patrulham e caçam pela floresta, todas modeladas, texturizadas 
 
 ## Arquitetura Procedural (Zero Blender / Zero GLB)
 
-- **Three.js + Vite (ES Modules)**: floresta instanciada (`InstancedMesh`), terreno com ruído fractal (`fbm`), Casebre interativo, lua cheia/eclipse, Portal do Vazio e sistema de partículas.
-- **Shaders GLSL e `CanvasTexture`**: casca de árvore, tábuas, ferro enferrujado, máscaras das entidades, desgaste do facão, halo lunar e vórtice do portal gerados em tempo de execução.
-- **Web Audio API Procedural**: vento, drones atmosféricos, passos, batimentos cardíacos, zumbido de sirene, impactos e Pulso Astral sintetizados sem arquivos de áudio.
-- **Orçamento de renderização**: `< 80` draw calls em gameplay ativo.
+- **Materiais PBR gerados na GPU**: casca, tábuas, telhas, pedra, musgo, lama, pele, carne, tecido e ferrugem nascem de receitas GLSL no carregamento, com cor, rugosidade, normal e relevo.
+- **Floresta viva**: pinheiros com três níveis de detalhe, grama e samambaias animadas pelo vento, trilhas ligando o casebre aos marcos e neblina que acumula nos vales.
+- **Dez marcos únicos**: cada fragmento está num lugar construído à mão, do poço ao círculo de pedras suspensas.
+- **Criaturas e mãos esculpidas**: funções de distância (SDF) viram malhas orgânicas com pesos de esqueleto calculados automaticamente.
+- **Imagem final**: HDR, luz volumétrica da lua e da lanterna, oclusão de ambiente, bloom e correção de cor que acompanha a corrupção do mundo.
+- **Web Audio API**: vento, drones, passos, batimentos, sirene, impactos e Pulso Astral sintetizados sem arquivos de áudio.
+- **Orçamento de renderização**: menos de 80 draw calls, com sombras e pós-processamento incluídos. A resolução interna se ajusta sozinha quando o FPS cai.
 
 ---
 
@@ -70,6 +73,9 @@ npm install && npm run dev
 
 # Gerar build de produção (saída em ./dist)
 npm run build
+
+# Testes E2E (requer o pacote playwright)
+npm test
 ```
 
 Os arquivos gerados em `dist/` usam caminhos relativos (`./assets/...`), prontos para hospedagem estática como GitHub Pages.

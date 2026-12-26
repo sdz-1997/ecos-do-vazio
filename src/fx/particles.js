@@ -1,10 +1,11 @@
 /**
  * Procedural Three.js particle, void pulse echolocation, astral wisp, hit burst,
  * and trauma FOV/roll manager for ECOS DO VAZIO.
- * Budget: max 4 draw calls total, zero external textures, zero per-frame allocations.
+ * Budget: max 3 draw calls total, zero external textures, zero per-frame allocations.
  */
 
 import * as THREE from 'three';
+import { atmo } from '../render/atmosphere.js';
 
 function clamp(v, min, max) {
   return v < min ? min : v > max ? max : v;
@@ -137,11 +138,11 @@ export function createFXManager(scene, camera, eventBus) {
 
         // Wisp particles are larger & softer; ash/embers & fireflies are crisper
         float isWisp = step(0.62, aSeed.x);
-        float sizeCalm = mix(34.0, 145.0, isWisp) * aScale;
-        float sizeEmber = mix(28.0, 70.0, isWisp) * aScale;
+        float sizeCalm = mix(14.0, 34.0, isWisp) * aScale;
+        float sizeEmber = mix(16.0, 26.0, isWisp) * aScale;
         float baseSize = mix(sizeCalm, sizeEmber, riseFactor);
 
-        gl_PointSize = clamp((baseSize * uPixelRatio) / max(1.0, dist * 0.65), 2.0, 96.0);
+        gl_PointSize = clamp((baseSize * uPixelRatio) / max(1.0, dist * 0.65), 1.5, 26.0);
         gl_Position = projectionMatrix * mvPosition;
         vAlpha = edgeFade * nearFade * heightFade * mix(0.65, 0.92, riseFactor);
       }
@@ -192,61 +193,8 @@ export function createFXManager(scene, camera, eventBus) {
   ambientPoints.renderOrder = 4;
   scene.add(ambientPoints);
 
-  // --- 2. Void Pulse [Q] Expanding Echolocation Ring (1 Draw Call) ---
-  const pulseGeo = new THREE.PlaneGeometry(2, 2, 1, 1);
-  pulseGeo.rotateX(-Math.PI / 2);
-
-  const pulseMat = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    depthTest: false,
-    side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
-    uniforms: {
-      uProgress: { value: 0 },
-      uCorruption: { value: 0 },
-      uFade: { value: 0 },
-    },
-    vertexShader: /* glsl */ `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv * 2.0 - 1.0;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform float uProgress;
-      uniform float uCorruption;
-      uniform float uFade;
-      varying vec2 vUv;
-
-      void main() {
-        float dist = length(vUv);
-        if (dist > 1.0) discard;
-
-        // Leading razor ring + two subtle harmonic sonar echoes
-        float lead = exp(-pow((dist - uProgress) * 30.0, 2.0));
-        float echo1 = exp(-pow((dist - (uProgress - 0.12)) * 22.0, 2.0)) * 0.45 * step(0.12, uProgress);
-        float echo2 = exp(-pow((dist - (uProgress - 0.24)) * 18.0, 2.0)) * 0.22 * step(0.24, uProgress);
-        float wash = smoothstep(uProgress - 0.16, uProgress, dist) * (1.0 - step(uProgress, dist)) * 0.12;
-
-        float intensity = (lead + echo1 + echo2 + wash) * uFade;
-        if (intensity < 0.005) discard;
-
-        vec3 silver = vec3(0.72, 0.85, 1.0);
-        vec3 amber = vec3(0.95, 0.68, 0.30);
-        vec3 col = mix(silver, amber, uCorruption * 0.65);
-
-        gl_FragColor = vec4(col, clamp(intensity, 0.0, 0.82));
-      }
-    `,
-  });
-
-  const pulseMesh = new THREE.Mesh(pulseGeo, pulseMat);
-  pulseMesh.visible = false;
-  pulseMesh.frustumCulled = false;
-  pulseMesh.renderOrder = 8;
-  scene.add(pulseMesh);
+  // --- 2. Void Pulse [Q]: drawn by render/postfx.js from this shared uniform (no draw call) ---
+  const pulse = atmo.uPulse.value.set(0, 0, 0, 0);
 
   // --- 3. Guiding Astral Wisp + Flowing Trail (1 Draw Call) ---
   const wispPos = new Float32Array(WISP_TRAIL_COUNT * 3);
@@ -428,9 +376,7 @@ export function createFXManager(scene, camera, eventBus) {
     const oz = origin && typeof origin.z === 'number' ? origin.z : camera.position.z;
 
     _origin.set(ox, oy, oz);
-    pulseMesh.position.set(ox, oy + 0.35, oz);
-    pulseMesh.scale.set(1, 1, 1);
-    pulseMesh.visible = true;
+    pulse.set(ox, oz, 0, 0);
     pulseActive = true;
     pulseAge = 0;
 
@@ -585,13 +531,11 @@ export function createFXManager(scene, camera, eventBus) {
       pulseAge += safeDt;
       const p = clamp(pulseAge / pulseDuration, 0, 1);
       const radius = 1.5 + Math.pow(p, 0.72) * 72.0;
-      pulseMesh.scale.set(radius, 1, radius);
-      pulseMat.uniforms.uProgress.value = clamp(p * 1.15, 0, 1);
-      pulseMat.uniforms.uCorruption.value = corruption;
-      pulseMat.uniforms.uFade.value = p < 0.12 ? p / 0.12 : Math.pow(1 - (p - 0.12) / 0.88, 1.45);
+      pulse.z = radius;
+      pulse.w = p < 0.12 ? p / 0.12 : Math.pow(1 - (p - 0.12) / 0.88, 1.45);
       if (pulseAge >= pulseDuration) {
         pulseActive = false;
-        pulseMesh.visible = false;
+        pulse.w = 0;
       }
     }
 
@@ -706,7 +650,7 @@ export function createFXManager(scene, camera, eventBus) {
     fovKick = 0;
     pulseActive = false;
     pulseAge = 0;
-    pulseMesh.visible = false;
+    pulse.w = 0;
     wispActive = false;
     wispAge = 0;
     wispHasTarget = false;
@@ -721,7 +665,6 @@ export function createFXManager(scene, camera, eventBus) {
     burstGeo.attributes.aAlpha.needsUpdate = true;
 
     ambientMat.uniforms.uCorruption.value = 0;
-    pulseMat.uniforms.uCorruption.value = 0;
 
     if (camera) {
       camera.fov = baseFov;
@@ -744,14 +687,11 @@ export function createFXManager(scene, camera, eventBus) {
     listeners.length = 0;
 
     scene.remove(ambientPoints);
-    scene.remove(pulseMesh);
     scene.remove(wispPoints);
     scene.remove(burstPoints);
 
     ambientGeo.dispose();
     ambientMat.dispose();
-    pulseGeo.dispose();
-    pulseMat.dispose();
     wispGeo.dispose();
     wispMat.dispose();
     burstGeo.dispose();

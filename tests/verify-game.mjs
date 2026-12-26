@@ -1,663 +1,316 @@
+/**
+ * Verificação E2E do jogo em Chromium headless.
+ *
+ *   npm test                 roda todos os cenários em paralelo
+ *   npm test -- casebre      roda só um (casebre | combate | portal)
+ *
+ * Requer o pacote `playwright` (local ou global). As capturas vão para tests/output/.
+ * A renderização por software é lenta, então as texturas são geradas em 1/4 do
+ * tamanho (?tex) e o laço em tempo real fica parado (?freeze): só advanceTime anda.
+ */
 import fs from 'node:fs';
 import path from 'node:path';
-import http from 'node:http';
-import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { createServer } from 'vite';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const PROJECT_ROOT = path.resolve(__dirname, '..');
-const PORT = 4173;
-const BASE_URL = `http://127.0.0.1:${PORT}/`;
-const SCREENSHOT_DIR =
-  '/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/92c80027-dc9e-4b8d-9c93-76c64db3c662/scratch';
-const FORBIDDEN_EXTS = new Set(['.glb', '.gltf', '.obj', '.fbx', '.blend']);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const OUT = path.join(ROOT, 'tests', 'output');
+const MAX_DRAW_CALLS = 80;
+const ASSET_EXTS = /\.(glb|gltf|obj|fbx|blend|png|jpe?g|webp|mp3|wav|ogg)$/i;
 
-function findForbiddenAssets(dir, out = []) {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === 'node_modules' || entry.name === '.git') continue;
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      findForbiddenAssets(full, out);
-    } else if (FORBIDDEN_EXTS.has(path.extname(entry.name).toLowerCase())) {
-      out.push(path.relative(PROJECT_ROOT, full));
-    }
+const results = [];
+const check = (name, ok, detail = '') => {
+  results.push({ name, ok: Boolean(ok) });
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail === '' ? '' : `  (${detail})`}`);
+};
+
+function loadPlaywright() {
+  const require = createRequire(import.meta.url);
+  try {
+    return require('playwright');
+  } catch {
+    throw new Error('Playwright não encontrado. Instale com: npm install --no-save playwright && npx playwright install chromium');
+  }
+}
+
+function externalAssets(dir, out = []) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (['node_modules', '.git', 'output'].includes(e.name)) continue;
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) externalAssets(full, out);
+    else if (ASSET_EXTS.test(e.name)) out.push(path.relative(ROOT, full));
   }
   return out;
 }
 
-function httpGetOk(url) {
-  return new Promise((resolve) => {
-    const req = http.get(url, (res) => {
-      res.resume();
-      resolve(res.statusCode === 200);
-    });
-    req.on('error', () => resolve(false));
-    req.setTimeout(1500, () => {
-      req.destroy();
-      resolve(false);
-    });
-  });
-}
+/** Page wrapper: opens the game, records errors and draw calls. */
+async function openGame(browser, url, tag) {
+  const context = await browser.newContext({ viewport: { width: 640, height: 360 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(90000);
+  const errors = [];
+  const calls = [];
+  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('response', (r) => r.status() >= 400 && errors.push(`${r.status()} ${r.url()}`));
 
-async function waitForServer(url, timeoutMs = 25000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await httpGetOk(url)) return;
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  throw new Error(`Timed out waiting for Vite server at ${url}`);
-}
-
-function pickPythonBinary() {
-  for (const candidate of ['/opt/pyenv/shims/python3', 'python3']) {
-    const probe = spawnSync(
-      candidate,
-      ['-c', 'from playwright.sync_api import sync_playwright; print("ok")'],
-      { encoding: 'utf8' }
-    );
-    if (probe.status === 0 && probe.stdout.includes('ok')) return candidate;
-  }
-  throw new Error('Python Playwright is not available in this environment.');
-}
-
-function pickChromeExecutable() {
-  for (const p of ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser']) {
-    if (fs.existsSync(p)) return p;
-  }
-  return null;
-}
-
-function buildPythonDriver(config) {
-  const cfgJson = JSON.stringify(config);
-  return String.raw`
-import json
-import os
-import sys
-import time
-import math
-import zlib
-import struct
-from playwright.sync_api import sync_playwright
-
-CFG = json.loads(${JSON.stringify(cfgJson)})
-SHOT_DIR = CFG["screenshotDir"]
-BASE_URL = CFG["baseUrl"]
-CHROME = CFG["chromePath"]
-
-os.makedirs(SHOT_DIR, exist_ok=True)
-
-results = []
-console_errors = []
-console_warnings = []
-page_errors = []
-http_errors = []
-failed_requests = []
-draw_call_samples = []
-fps_samples = []
-shots = {}
-
-def record(name, ok, detail=""):
-    results.append({"name": name, "ok": bool(ok), "detail": str(detail)})
-    status = "PASS" if ok else "FAIL"
-    print(f"[{status}] {name}: {detail}", file=sys.stderr, flush=True)
-
-def assert_step(name, cond, detail):
-    record(name, cond, detail)
-    if not cond:
-        raise AssertionError(f"{name} FAILED: {detail}")
-
-def read_state(page):
-    raw = page.evaluate("() => window.render_game_to_text()")
-    return json.loads(raw)
-
-def advance(page, ms):
-    page.evaluate("(t) => window.advanceTime(t)", ms)
-
-def save_shot(page, filename):
-    path = os.path.join(SHOT_DIR, filename)
-    page.screenshot(path=path, timeout=30000)
-    shots[filename] = path
-    return path
-
-def canvas_stats(page):
-    return page.evaluate("""() => {
-      const c = document.getElementById('game-canvas');
-      if (!c) return { exists: false };
-      const rect = c.getBoundingClientRect();
-      window.advanceTime(16);
-      let mean = 0, variance = 0, nonZero = 0, samples = 0, sampleErr = null;
-      try {
-        const tmp = document.createElement('canvas');
-        tmp.width = 64;
-        tmp.height = 36;
-        const ctx = tmp.getContext('2d');
-        ctx.drawImage(c, 0, 0, 64, 36);
-        const data = ctx.getImageData(0, 0, 64, 36).data;
-        const vals = [];
-        for (let i = 0; i < data.length; i += 4) {
-          const lum = 0.2126 * data[i] + 0.7152 * data[i+1] + 0.0722 * data[i+2];
-          vals.push(lum);
-          if (lum > 1) nonZero++;
-        }
-        samples = vals.length;
-        mean = vals.reduce((a, b) => a + b, 0) / samples;
-        variance = vals.reduce((a, b) => a + (b - mean) * (b - mean), 0) / samples;
-      } catch (err) {
-        sampleErr = String(err);
+  const g = {
+    page,
+    state: async (label) => {
+      const s = JSON.parse(await page.evaluate(() => window.render_game_to_text()));
+      if (label) calls.push([label, s.drawCalls]);
+      return s;
+    },
+    advance: (ms) => page.evaluate((t) => window.advanceTime(t), ms),
+    debug: (fn, ...args) => page.evaluate(([f, a]) => window.__VOID_DEBUG__[f](...a), [fn, args]),
+    async press(key, after = 100) {
+      await page.keyboard.down(key);
+      await g.advance(50);
+      await page.keyboard.up(key);
+      if (after) await g.advance(after);
+    },
+    /** Holds a key until `done(state)` or the simulated time runs out. */
+    async hold(key, done, limit = 9000) {
+      await page.keyboard.down(key);
+      let s = null;
+      for (let t = 0; t < limit; t += 600) {
+        await g.advance(600);
+        s = await g.state();
+        if (done(s)) break;
       }
-      return {
-        exists: true,
-        width: c.width,
-        height: c.height,
-        rectW: rect.width,
-        rectH: rect.height,
-        meanLum: Number(mean.toFixed(2)),
-        varianceLum: Number(variance.toFixed(2)),
-        nonZeroRatio: samples ? Number((nonZero / samples).toFixed(3)) : 0,
-        sampleErr
-      };
-    }""")
+      await page.keyboard.up(key);
+      return s;
+    },
+    async start() {
+      await page.click('#start-game-btn');
+      await g.advance(100);
+    },
+    async shot(name) {
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.waitForFunction(() => document.getElementById('game-canvas').clientWidth === innerWidth && innerWidth === 1280);
+      await page.waitForTimeout(150);
+      await g.advance(16);
+      await page.screenshot({ path: path.join(OUT, `${name}.png`) });
+      await page.setViewportSize({ width: 640, height: 360 });
+    },
+    async finish() {
+      const worst = calls.reduce((a, b) => (b[1] > a[1] ? b : a), ['-', 0]);
+      check(`${tag}: draw calls abaixo de ${MAX_DRAW_CALLS}`, worst[1] > 0 && worst[1] < MAX_DRAW_CALLS, `pior: ${worst[1]} em "${worst[0]}"`);
+      check(`${tag}: nenhum erro no console`, errors.length === 0, errors.slice(0, 3).join(' | '));
+      await context.close();
+    },
+  };
 
-def sample_metrics(label, st):
-    draw_call_samples.append({"label": label, "drawCalls": st["drawCalls"]})
-    fps_samples.append({"label": label, "fps": st["fps"]})
-
-def press_key(page, key, ms_after=150):
-    page.keyboard.down(key)
-    advance(page, 100)
-    page.keyboard.up(key)
-    if ms_after > 0:
-        advance(page, ms_after)
-
-def run():
-    failure = None
-    with sync_playwright() as p:
-        launch_kwargs = {
-            "headless": True,
-            "args": [
-                "--use-gl=angle",
-                "--use-angle=swiftshader",
-                "--enable-webgl",
-                "--ignore-gpu-blocklist",
-                "--no-sandbox",
-                "--disable-dev-shm-usage",
-            ],
-        }
-        if CHROME:
-            launch_kwargs["executable_path"] = CHROME
-
-        browser = p.chromium.launch(**launch_kwargs)
-        context = browser.new_context(viewport={"width": 1280, "height": 720})
-        page = context.new_page()
-
-        page.on("console", lambda msg: (
-            console_errors.append(f"{msg.text} @ {msg.location}") if msg.type == "error"
-            else console_warnings.append(msg.text) if msg.type == "warning"
-            else None
-        ))
-        page.on("pageerror", lambda err: page_errors.append(str(err)))
-        page.on("response", lambda resp: http_errors.append({
-            "url": resp.url,
-            "status": resp.status,
-        }) if resp.status >= 400 else None)
-        page.on("requestfailed", lambda req: failed_requests.append({
-            "url": req.url,
-            "failure": str(req.failure),
-        }))
-
-        try:
-            # 1. Load & Title screen
-            page.goto(BASE_URL, wait_until="domcontentloaded", timeout=30000)
-            page.wait_for_selector("#start-game-btn", state="visible", timeout=20000)
-            page.wait_for_function("() => typeof window.render_game_to_text === 'function' && typeof window.advanceTime === 'function' && !!window.__VOID_DEBUG__", timeout=20000)
-            advance(page, 400)
-
-            body_text = page.inner_text("body")
-            st = read_state(page)
-            sample_metrics("title", st)
-            assert_step(
-                "Title screen renders #start-game-btn and ECOS DO VAZIO",
-                page.is_visible("#start-game-btn") and "ECOS DO VAZIO" in body_text.upper() and st["screen"] == "title",
-                f"screen={st['screen']}, hasTitle={'ECOS DO VAZIO' in body_text.upper()}, drawCalls={st['drawCalls']}"
-            )
-            save_shot(page, "01_title.png")
-
-            # 2. Start game & spawn moonlight
-            page.click("#start-game-btn")
-            advance(page, 500)
-            st = read_state(page)
-            sample_metrics("spawn", st)
-            cstats = canvas_stats(page)
-            assert_step(
-                "Start game switches screen to playing",
-                st["screen"] == "playing",
-                f"screen={st['screen']}, pos=({st['player']['x']}, {st['player']['z']}), yaw={st['player']['yaw']}"
-            )
-            assert_step(
-                "WebGL canvas is non-empty",
-                cstats["exists"] and cstats["width"] > 0 and cstats["height"] > 0 and cstats["nonZeroRatio"] > 0.2 and cstats["varianceLum"] > 5.0,
-                json.dumps(cstats)
-            )
-            record(
-                "Spawn drawCalls < 80",
-                0 < st["drawCalls"] < 80,
-                f"drawCalls={st['drawCalls']}, fps={st['fps']}"
-            )
-            save_shot(page, "02_spawn_moonlight.png")
-
-            # 3. Walk organically from Spawn (0, 32) -> Cabin (0, 10) through south doorway (z=13)
-            page.keyboard.down("KeyW")
-            for _ in range(30):
-                advance(page, 200)
-                cur = read_state(page)
-                if cur["player"]["z"] <= 10.6:
-                    break
-            page.keyboard.up("KeyW")
-            st = read_state(page)
-            sample_metrics("cabin_interior", st)
-            inside = abs(st["player"]["x"]) < 3.4 and 7.1 < st["player"]["z"] < 12.9
-            assert_step(
-                "Walk organically from Spawn (0,32) through doorway into Casebre",
-                inside and st["player"]["z"] <= 12.0,
-                f"arrived=({st['player']['x']}, {st['player']['z']}), insideCabin={inside}, distWalked={st['stats']['distanceWalked']}"
-            )
-            save_shot(page, "03_cabin_interior.png")
-
-            # 4. Pick up Flashlight, Machete, and read Cabin Lore note
-            winfo = page.evaluate("() => window.__VOID_DEBUG__.getWorldInfo()")
-            by_id = {it["id"]: it for it in winfo["interactables"]}
-            fl_item = by_id.get("flashlight")
-            mc_item = by_id.get("machete")
-            note_item = by_id.get("note_cabin")
-            ws_item = by_id.get("whetstone_cabin")
-            assert_step(
-                "Cabin interactables exist (flashlight, machete, note_cabin, whetstone_cabin)",
-                all([fl_item, mc_item, note_item, ws_item]),
-                f"found={[k for k in ['flashlight','machete','note_cabin','whetstone_cabin'] if k in by_id]}"
-            )
-
-            # Move carefully near each table item and pick up with [E]
-            def pick_specific(item_id, item_obj):
-                # Stand slightly south of the table facing north toward the item
-                stand_x = item_obj["x"]
-                stand_z = item_obj["z"] + 1.15
-                dx = item_obj["x"] - stand_x
-                dz = item_obj["z"] - stand_z
-                yaw = math.atan2(-dx, -dz)
-                page.evaluate("([x, z, y]) => window.__VOID_DEBUG__.teleportPlayer(x, z, y, -0.35)", [stand_x, stand_z, yaw])
-                advance(page, 120)
-                st_before = read_state(page)
-                press_key(page, "KeyE", 150)
-                return st_before, read_state(page)
-
-            # Flashlight
-            st_b, st_a = pick_specific("flashlight", fl_item)
-            if not st_a["inventory"]["hasFlashlight"]:
-                # Fall back to one more nearby adjustment (table spacing)
-                page.evaluate("([x, z]) => window.__VOID_DEBUG__.teleportPlayer(x, z, 0, -0.35)", [fl_item["x"] - 0.35, fl_item["z"] + 1.0])
-                advance(page, 120)
-                press_key(page, "KeyE", 150)
-                st_a = read_state(page)
-            assert_step(
-                "Pick up Flashlight [E]",
-                st_a["inventory"]["hasFlashlight"] is True,
-                f"promptBefore={st_b['progression']['activePrompt']}, hasFlashlight={st_a['inventory']['hasFlashlight']}, flashlightOn={st_a['inventory']['flashlightOn']}"
-            )
-
-            # Machete
-            st_b, st_a = pick_specific("machete", mc_item)
-            if not st_a["inventory"]["hasWeapon"]:
-                # Could have opened lore note if overlapping; close if needed and try again
-                if st_a["progression"]["hasActiveLore"]:
-                    press_key(page, "Escape", 120)
-                page.evaluate("([x, z]) => window.__VOID_DEBUG__.teleportPlayer(x, z, 0, -0.35)", [mc_item["x"], mc_item["z"] + 0.95])
-                advance(page, 120)
-                press_key(page, "KeyE", 150)
-                st_a = read_state(page)
-            assert_step(
-                "Pick up Rusty Machete [E]",
-                st_a["inventory"]["hasWeapon"] is True and st_a["inventory"]["weaponDurability"] == 5,
-                f"promptBefore={st_b['progression']['activePrompt']}, hasWeapon={st_a['inventory']['hasWeapon']}, durability={st_a['inventory']['weaponDurability']}"
-            )
-
-            # Read Cabin Lore note -> close with Escape -> re-open -> close with #close-lore-btn
-            st_b, st_a = pick_specific("note_cabin", note_item)
-            if not st_a["progression"]["hasActiveLore"]:
-                # Try slightly east/closer to note
-                page.evaluate("([x, z]) => window.__VOID_DEBUG__.teleportPlayer(x, z, 0, -0.35)", [note_item["x"] + 0.35, note_item["z"] + 0.95])
-                advance(page, 120)
-                press_key(page, "KeyE", 150)
-                st_a = read_state(page)
-            assert_step(
-                "Open Cabin Lore note [E]",
-                st_a["progression"]["hasActiveLore"] is True and page.is_visible("#close-lore-btn"),
-                f"promptBefore={st_b['progression']['activePrompt']}, hasActiveLore={st_a['progression']['hasActiveLore']}, notesRead={st_a['stats']['notesRead']}"
-            )
-            press_key(page, "Escape", 150)
-            st_after_esc = read_state(page)
-            assert_step(
-                "Close Cabin Lore note with Escape",
-                st_after_esc["progression"]["hasActiveLore"] is False and st_after_esc["screen"] == "playing",
-                f"hasActiveLore={st_after_esc['progression']['hasActiveLore']}, screen={st_after_esc['screen']}"
-            )
-            # Re-open and close via button
-            press_key(page, "KeyE", 150)
-            st_reopen = read_state(page)
-            assert_step(
-                "Re-open Lore note and close with #close-lore-btn",
-                st_reopen["progression"]["hasActiveLore"] is True and page.is_visible("#close-lore-btn"),
-                f"reopened={st_reopen['progression']['hasActiveLore']}"
-            )
-            pl_before_wait = page.evaluate("() => Boolean(document.pointerLockElement)")
-            try:
-                page.wait_for_function("() => !document.pointerLockElement", timeout=1500)
-            except Exception:
-                pass
-            hit_diag = page.evaluate("""() => {
-              const btn = document.getElementById('close-lore-btn');
-              if (!btn) return { exists: false };
-              const r = btn.getBoundingClientRect();
-              const cx = r.left + r.width / 2;
-              const cy = r.top + r.height / 2;
-              const top = document.elementFromPoint(cx, cy);
-              const overlay = document.querySelector('[data-role="lore-overlay"]');
-              return {
-                pointerLock: Boolean(document.pointerLockElement),
-                rect: { left: r.left, top: r.top, width: r.width, height: r.height },
-                topTag: top ? top.tagName : null,
-                topId: top ? top.id : null,
-                topClass: top ? top.className : null,
-                btnPointerEvents: getComputedStyle(btn).pointerEvents,
-                overlayPointerEvents: overlay ? getComputedStyle(overlay).pointerEvents : null,
-                parchmentTransform: getComputedStyle(btn.closest('.lore-parchment')).transform,
-              };
-            }""")
-            hit_diag["plBeforeWait"] = pl_before_wait
-            btn_click_err = None
-            try:
-                page.click("#close-lore-btn", timeout=4000)
-                advance(page, 150)
-            except Exception as e:
-                btn_click_err = str(e).splitlines()[0]
-                press_key(page, "Escape", 150)
-            st_closed_btn = read_state(page)
-            record(
-                "Lore modal closed via #close-lore-btn",
-                btn_click_err is None and st_closed_btn["progression"]["hasActiveLore"] is False and st_closed_btn["stats"]["notesRead"] >= 1,
-                f"err={btn_click_err}, hitDiag={json.dumps(hit_diag)}, hasActiveLore={st_closed_btn['progression']['hasActiveLore']}, notesRead={st_closed_btn['stats']['notesRead']}"
-            )
-
-            # 5. Toggle flashlight [F] off then on
-            # Ensure flashlight starts ON before toggling off
-            if not st_closed_btn["inventory"]["flashlightOn"]:
-                press_key(page, "KeyF", 120)
-            press_key(page, "KeyF", 150)
-            st_off = read_state(page)
-            press_key(page, "KeyF", 150)
-            st_on = read_state(page)
-            assert_step(
-                "Toggle flashlight [F] false -> true",
-                st_off["inventory"]["flashlightOn"] is False and st_on["inventory"]["flashlightOn"] is True,
-                f"after1stF={st_off['inventory']['flashlightOn']}, after2ndF={st_on['inventory']['flashlightOn']}"
-            )
-            # Frame view slightly wider inside cabin showing flashlight beam + machete
-            page.evaluate("() => window.__VOID_DEBUG__.teleportPlayer(0, 11.4, 0, -0.04)")
-            advance(page, 250)
-            sample_metrics("flashlight_machete", read_state(page))
-            save_shot(page, "04_flashlight_machete.png")
-
-            # 6. Trigger Void Pulse [Q]
-            press_key(page, "KeyQ", 120)
-            st_pulse = read_state(page)
-            assert_step(
-                "Trigger Void Pulse [Q]",
-                st_pulse["combat"]["pulseCooldown"] > 0,
-                f"pulseCooldown={st_pulse['combat']['pulseCooldown']}, pulseActiveTimer={st_pulse['combat']['pulseActiveTimer']}, sanity={st_pulse['player']['sanity']}"
-            )
-
-            # 7. Melee combat test outside cabin clearing (cabin excludes monsters during update)
-            page.evaluate("() => window.__VOID_DEBUG__.teleportPlayer(0, 22, 0, 0)")
-            advance(page, 120)
-            placed = page.evaluate("() => window.__VOID_DEBUG__.placeCreatureNearPlayer('rake', 2.0)")
-            assert_step(
-                "Place rake near player outside cabin",
-                placed is not None and placed["type"] == "rake",
-                json.dumps(placed)
-            )
-            # Ensure attack cooldown is clear
-            advance(page, 650)
-            # Re-place right before strike in case creature moved slightly
-            placed = page.evaluate("() => window.__VOID_DEBUG__.placeCreatureNearPlayer('rake', 2.0)")
-            st_pre_hit = read_state(page)
-            press_key(page, "KeyJ", 120)
-            st_hit = read_state(page)
-            target_after = next((m for m in st_hit["monsters"] if m["id"] == placed["id"]), None)
-            sample_metrics("combat_repel", st_hit)
-            assert_step(
-                "Melee combat repels rake & decrements durability 5 -> 4",
-                st_hit["stats"]["monstersRepelled"] >= 1
-                and target_after is not None
-                and target_after["state"] in ("STAGGERED", "FLEEING")
-                and st_hit["inventory"]["weaponDurability"] == 4,
-                f"preDur={st_pre_hit['inventory']['weaponDurability']}, postDur={st_hit['inventory']['weaponDurability']}, repelled={st_hit['stats']['monstersRepelled']}, hits={st_hit['stats']['hitsLanded']}, target={target_after}"
-            )
-            save_shot(page, "05_combat_repel.png")
-
-            # 8. Weapon breakage (1 -> 0) & whetstone repair (0 -> 5)
-            page.evaluate("() => window.__VOID_DEBUG__.setWeaponDurability(1)")
-            advance(page, 700)
-            placed2 = page.evaluate("() => window.__VOID_DEBUG__.placeCreatureNearPlayer('smile', 2.0)")
-            press_key(page, "KeyJ", 120)
-            st_broken = read_state(page)
-            assert_step(
-                "Weapon breaks from durability 1 -> 0 on melee hit",
-                st_broken["inventory"]["weaponDurability"] == 0,
-                f"durability={st_broken['inventory']['weaponDurability']}, target={placed2['id'] if placed2 else None}, repelled={st_broken['stats']['monstersRepelled']}"
-            )
-            # Teleport next to cabin whetstone and press [E]
-            ws_dx = ws_item["x"] - (ws_item["x"] - 1.0)
-            ws_dz = ws_item["z"] - ws_item["z"]
-            ws_yaw = math.atan2(-ws_dx, -ws_dz)
-            page.evaluate("([x, z, y]) => window.__VOID_DEBUG__.teleportPlayer(x, z, y, -0.35)", [ws_item["x"] - 1.0, ws_item["z"], ws_yaw])
-            advance(page, 120)
-            st_ws_prompt = read_state(page)
-            press_key(page, "KeyE", 150)
-            st_repaired = read_state(page)
-            assert_step(
-                "Whetstone repairs broken weapon 0 -> 5",
-                st_repaired["inventory"]["weaponDurability"] == 5,
-                f"prompt={st_ws_prompt['progression']['activePrompt']}, durability={st_repaired['inventory']['weaponDurability']}"
-            )
-
-            # 9. Collect all 10 Artifact Shards checking phase progression 0 -> 1 -> 2 -> 3 -> 4
-            expected_phases = {
-                1: 0, 2: 0,
-                3: 1, 4: 1, 5: 1,
-                6: 2, 7: 2, 8: 2,
-                9: 3,
-                10: 4,
-            }
-            phase_trace = []
-            for i in range(10):
-                res = page.evaluate("(id) => window.__VOID_DEBUG__.collectShard(id)", f"shard_{i}")
-                cur = read_state(page)
-                cnt = cur["progression"]["shardsCollected"]
-                ph = cur["progression"]["voidPhaseIndex"]
-                phase_trace.append(f"{cnt}:p{ph}")
-                assert_step(
-                    f"Shard {i} collected (phase {expected_phases[cnt]})",
-                    res.get("ok") is True and cnt == i + 1 and ph == expected_phases[cnt],
-                    f"res={res.get('ok')}, shards={cnt}, phase={ph} ({cur['progression']['voidPhaseName']}), portalOpen={cur['progression']['portalOpen']}"
-                )
-
-            st_all = read_state(page)
-            assert_step(
-                "All 10 shards open Void Portal at phase 4",
-                st_all["progression"]["shardsCollected"] == 10
-                and st_all["progression"]["voidPhaseIndex"] == 4
-                and st_all["progression"]["portalOpen"] is True,
-                f"trace={','.join(phase_trace)}, phase={st_all['progression']['voidPhaseName']}, portalOpen={st_all['progression']['portalOpen']}"
-            )
-
-            # Teleport facing Portal (0, -24) from (0, -14)
-            page.evaluate("() => window.__VOID_DEBUG__.teleportPlayer(0, -14, 0, 0.08)")
-            advance(page, 900)
-            st_portal = read_state(page)
-            sample_metrics("void_portal", st_portal)
-            record(
-                "Phase 4 Portal drawCalls < 80",
-                0 < st_portal["drawCalls"] < 80,
-                f"drawCalls={st_portal['drawCalls']}, fps={st_portal['fps']}"
-            )
-            save_shot(page, "06_void_portal.png")
-
-            # 10. Walk into Portal (0, -24) -> victory
-            page.keyboard.down("KeyW")
-            for _ in range(30):
-                advance(page, 200)
-                cur = read_state(page)
-                if cur["screen"] == "victory":
-                    break
-            page.keyboard.up("KeyW")
-            advance(page, 250)
-            st_vic = read_state(page)
-            sample_metrics("victory", st_vic)
-            assert_step(
-                "Walk into Portal triggers victory screen",
-                st_vic["screen"] == "victory" and page.is_visible("#end-overlay") and page.is_visible("#play-again-btn"),
-                f"screen={st_vic['screen']}, pos=({st_vic['player']['x']}, {st_vic['player']['z']}), shards={st_vic['progression']['shardsCollected']}"
-            )
-            save_shot(page, "07_victory.png")
-
-            # 11. Final error & drawCalls checks
-            max_dc = max((s["drawCalls"] for s in draw_call_samples), default=0)
-            record(
-                "All sampled drawCalls < 80",
-                max_dc < 80,
-                json.dumps(draw_call_samples)
-            )
-            record(
-                "Zero console.error events",
-                len(console_errors) == 0,
-                f"count={len(console_errors)}, errors={console_errors[:5]}, httpErrors={http_errors[:5]}"
-            )
-            record(
-                "Zero pageerror events",
-                len(page_errors) == 0,
-                f"count={len(page_errors)}, errors={page_errors[:5]}"
-            )
-
-        except Exception as e:
-            failure = str(e)
-            try:
-                save_shot(page, "FAILURE_debug.png")
-            except Exception:
-                pass
-        finally:
-            context.close()
-            browser.close()
-
-    report = {
-        "ok": failure is None and all(r["ok"] for r in results),
-        "failure": failure,
-        "results": results,
-        "consoleErrors": console_errors,
-        "httpErrors": http_errors,
-        "consoleWarnings": console_warnings[:10],
-        "pageErrors": page_errors,
-        "failedRequests": failed_requests[:10],
-        "drawCallSamples": draw_call_samples,
-        "fpsSamples": fps_samples,
-        "screenshots": shots,
-    }
-    print(json.dumps(report, indent=2))
-    sys.exit(0 if report["ok"] else 1)
-
-if __name__ == "__main__":
-    run()
-`;
+  await page.goto(`${url}?tex=0.25&freeze`, { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => Boolean(window.__VOID_DEBUG__), null, { timeout: 180000 });
+  await page.waitForSelector('#start-game-btn', { state: 'visible' });
+  return g;
 }
+
+/** Stands south of an item, looks at it and presses E. */
+async function pickUp(g, item) {
+  await g.debug('teleportPlayer', item.x, item.z + 1.05, 0, -0.35);
+  await g.advance(50);
+  const prompt = (await g.state()).progression.activePrompt;
+  await g.press('KeyE');
+  return { prompt, s: await g.state() };
+}
+
+const SCENARIOS = {
+  async casebre(g) {
+    const title = (await g.page.innerText('#ui-root')).replace(/\s+/g, ' ').toUpperCase();
+    await g.advance(200);
+    check('Tela de título', title.includes('ECOS DO VAZIO') && (await g.state('título')).screen === 'title');
+    await g.shot('01-titulo');
+
+    await g.start();
+    let s = await g.state('início');
+    check('Começar leva ao jogo no ponto de partida', s.screen === 'playing' && Math.hypot(s.player.x, s.player.z - 32) < 0.5, `${s.player.x}, ${s.player.z}`);
+
+    const px = await g.page.evaluate(() => {
+      window.advanceTime(16);
+      const c = Object.assign(document.createElement('canvas'), { width: 64, height: 36 }).getContext('2d');
+      c.drawImage(document.getElementById('game-canvas'), 0, 0, 64, 36);
+      const d = c.getImageData(0, 0, 64, 36).data;
+      const l = [];
+      for (let i = 0; i < d.length; i += 4) l.push(0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]);
+      const mean = l.reduce((a, b) => a + b, 0) / l.length;
+      return { mean, variance: l.reduce((a, b) => a + (b - mean) ** 2, 0) / l.length };
+    });
+    check('Imagem legível: nem preta nem lavada', px.mean > 12 && px.mean < 120 && px.variance > 60, `média ${px.mean.toFixed(1)}, variância ${px.variance.toFixed(0)}`);
+    await g.shot('02-partida');
+
+    s = await g.hold('KeyW', (q) => q.player.z <= 11.5);
+    check('Andar da partida até dentro do casebre, pela porta', Math.abs(s.player.x) < 3.4 && s.player.z > 7.1 && s.player.z < 12.5, `${s.player.x}, ${s.player.z}`);
+    await g.state('casebre');
+    await g.shot('03-casebre');
+
+    const { interactables } = await g.debug('getWorldInfo');
+    const by = Object.fromEntries(interactables.map((i) => [i.id, i]));
+    check('Itens do casebre existem', ['flashlight', 'machete', 'note_cabin', 'whetstone_cabin', 'battery_cabin'].every((k) => by[k]));
+
+    let r = await pickUp(g, by.flashlight);
+    check('Pegar a lanterna', r.s.inventory.hasFlashlight && r.s.inventory.flashlightOn, r.prompt);
+    r = await pickUp(g, by.machete);
+    check('Pegar o facão com 5 de durabilidade', r.s.inventory.hasWeapon && r.s.inventory.weaponDurability === 5, r.prompt);
+    r = await pickUp(g, by.note_cabin);
+    check('Abrir a nota', r.s.progression.hasActiveLore && (await g.page.isVisible('#close-lore-btn')), r.prompt);
+    await g.press('Escape');
+    s = await g.state();
+    check('Esc fecha a nota sem pausar', !s.progression.hasActiveLore && s.screen === 'playing');
+    await g.press('KeyE');
+    await g.page.click('#close-lore-btn');
+    await g.advance(50);
+    s = await g.state();
+    check('Reabrir a nota e fechar pelo botão', !s.progression.hasActiveLore && s.stats.notesRead === 1);
+
+    await g.press('KeyF');
+    const off = (await g.state()).inventory.flashlightOn;
+    await g.press('KeyF');
+    const on = (await g.state()).inventory.flashlightOn;
+    check('F apaga e acende a lanterna', off === false && on === true);
+    await g.debug('teleportPlayer', 6, 22, 0.5, 0);
+    await g.advance(500);
+    await g.state('lanterna e facão');
+    await g.shot('04-lanterna-e-facao');
+
+    await g.press('Escape');
+    check('Esc pausa', (await g.state()).screen === 'paused' && (await g.page.isVisible('#resume-btn')));
+    await g.shot('05-pausa');
+    await g.page.click('#resume-btn');
+    check('Continuar volta ao jogo', (await g.state()).screen === 'playing');
+  },
+
+  async combate(g) {
+    await g.start();
+    await g.debug('setWeaponDurability', 5);
+    await g.debug('collectShard', 'flashlight', false);
+    const lineup = ['slender', 'rake', 'siren', 'smile', 'eyeless'];
+    for (const type of lineup) {
+      // Each one on its own patch of the southern trail, away from the previous
+      const n = lineup.indexOf(type);
+      await g.debug('teleportPlayer', -26 + n * 13, 34, 0, type === 'siren' ? 0.28 : 0.02);
+      await g.debug('placeCreatureNearPlayer', type, type === 'siren' ? 10 : 3.4);
+      await g.state(type);
+      await g.shot(`06-criatura-${type}`);
+    }
+
+    await g.press('KeyQ');
+    let s = await g.state('pulso');
+    check('Q dispara o Pulso Astral e entra em recarga', s.combat.pulseCooldown > 0, `${s.combat.pulseCooldown}s`);
+    await g.shot('07-pulso-astral');
+
+    await g.debug('teleportPlayer', 0, -6, 0, 0);
+    await g.advance(700);
+    const rake = await g.debug('placeCreatureNearPlayer', 'rake', 2);
+    await g.press('KeyJ');
+    s = await g.state('golpe');
+    const hit = s.monsters.find((m) => m.id === rake.id);
+    check('Golpe repele a criatura e gasta 1 de durabilidade', s.stats.monstersRepelled >= 1 && ['STAGGERED', 'FLEEING'].includes(hit.state) && s.inventory.weaponDurability === 4, `${hit.state}, ${s.inventory.weaponDurability}/5`);
+
+    await g.debug('setWeaponDurability', 1);
+    await g.advance(800);
+    await g.debug('placeCreatureNearPlayer', 'smile', 2);
+    await g.press('KeyJ');
+    check('O facão quebra no último golpe', (await g.state()).inventory.weaponDurability === 0);
+
+    const { interactables } = await g.debug('getWorldInfo');
+    const stone = interactables.find((i) => i.id === 'whetstone_cabin');
+    await g.debug('teleportPlayer', stone.x - 1, stone.z, -Math.PI / 2, -0.35);
+    await g.advance(50);
+    await g.press('KeyE');
+    check('A pedra de amolar restaura o facão', (await g.state()).inventory.weaponDurability === 5);
+
+    await g.debug('forceDamage', 999);
+    s = await g.state('derrota');
+    check('Vida zerada leva à tela de derrota', s.screen === 'gameover' && (await g.page.isVisible('#play-again-btn')));
+    await g.shot('08-derrota');
+    await g.page.click('#play-again-btn');
+    await g.advance(100);
+    s = await g.state('recomeço');
+    check('Jogar novamente zera a partida', s.screen === 'playing' && s.player.health === 100 && !s.inventory.hasWeapon && s.stats.monstersRepelled === 0 && Math.abs(s.player.z - 32) < 1);
+  },
+
+  async portal(g) {
+    // Presets first: they rebuild shadows, counts and render targets in place
+    for (const q of ['low', 'medium', 'high']) {
+      await g.page.selectOption('#quality-select', q);
+      await g.advance(16);
+      check(`Qualidade ${q}`, (await g.debug('getState')).quality === q && (await g.state(`qualidade ${q}`)).drawCalls > 0);
+      if (q === 'low') await g.shot('09-qualidade-baixa');
+    }
+    await g.start();
+    const phases = [0, 0, 1, 1, 1, 2, 2, 2, 3, 4];
+    const trace = [];
+    for (let i = 0; i < 10; i++) {
+      await g.debug('collectShard', `shard_${i}`, false);
+      const { progression: p } = await g.state();
+      trace.push(p.shardsCollected === i + 1 && p.voidPhaseIndex === phases[i]);
+      if (i === 5) {
+        await g.advance(2500);
+        await g.state('fase 2');
+        await g.shot('10-entre-ceu-e-inferno');
+      }
+    }
+    check('Dez fragmentos percorrem as cinco fases', trace.every(Boolean), trace.map(Number).join(''));
+    check('O décimo fragmento abre o portal', (await g.state()).progression.portalOpen);
+
+    await g.debug('setWeaponDurability', 3);
+    await g.debug('collectShard', 'flashlight', false);
+    await g.debug('teleportPlayer', 0, -10, 0, 0.08);
+    await g.advance(2500);
+    await g.state('portal aberto');
+    await g.shot('11-portal');
+
+    await g.page.setViewportSize({ width: 390, height: 844 });
+    await g.advance(16);
+    const size = await g.page.evaluate(() => {
+      const r = document.getElementById('game-canvas').getBoundingClientRect();
+      return [r.width, r.height];
+    });
+    check('Redimensionar acompanha a janela', size[0] === 390 && size[1] === 844, size.join('x'));
+    await g.page.setViewportSize({ width: 640, height: 360 });
+
+    const s = await g.hold('KeyW', (q) => q.screen === 'victory');
+    check('Atravessar o portal vence o jogo', s.screen === 'victory' && (await g.page.isVisible('#play-again-btn')));
+    await g.shot('12-vitoria');
+  },
+};
 
 async function main() {
-  fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+  const only = process.argv.slice(2).filter((a) => SCENARIOS[a]);
+  const names = only.length ? only : Object.keys(SCENARIOS);
+  fs.mkdirSync(OUT, { recursive: true });
+  const assets = externalAssets(ROOT);
+  check('Nenhum modelo, imagem ou áudio externo', assets.length === 0, assets.join(', '));
 
-  // 0. Forbidden 3D asset audit
-  const forbidden = findForbiddenAssets(PROJECT_ROOT);
-  if (forbidden.length > 0) {
-    console.error(`[FAIL] Forbidden 3D assets found: ${forbidden.join(', ')}`);
-    process.exit(1);
-  }
-  console.error('[PASS] Asset audit: zero .glb/.gltf/.obj/.fbx/.blend files.');
-
-  const pythonBin = pickPythonBinary();
-  const chromePath = pickChromeExecutable();
-  console.error(`[INFO] Using Python=${pythonBin}, Chrome=${chromePath || 'playwright-default'}`);
-
-  let viteProc = null;
-  let viteLogs = '';
+  const { chromium } = loadPlaywright();
+  const server = await createServer({ root: ROOT, logLevel: 'error', server: { host: '127.0.0.1', port: 4173, strictPort: false, hmr: false, watch: null } });
+  await server.listen();
+  const url = `http://127.0.0.1:${server.httpServer.address().port}/`;
   try {
-    viteProc = spawn(
-      'npx',
-      ['vite', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'],
-      {
-        cwd: PROJECT_ROOT,
-        detached: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }
-    );
-    viteProc.stdout.on('data', (chunk) => {
-      viteLogs += chunk.toString();
-    });
-    viteProc.stderr.on('data', (chunk) => {
-      viteLogs += chunk.toString();
-    });
-
-    await waitForServer(BASE_URL, 25000);
-    console.error(`[INFO] Vite server ready at ${BASE_URL}`);
-
-    const pyCode = buildPythonDriver({
-      baseUrl: BASE_URL,
-      screenshotDir: SCREENSHOT_DIR,
-      chromePath,
-    });
-
-    const child = spawnSync(pythonBin, ['-'], {
-      input: pyCode,
-      encoding: 'utf8',
-      maxBuffer: 10 * 1024 * 1024,
-      stdio: ['pipe', 'pipe', 'inherit'],
-    });
-
-    if (child.stdout) {
-      process.stdout.write(child.stdout);
-    }
-    if (child.error) {
-      console.error('[ERROR] Failed to invoke Python Playwright:', child.error);
-      process.exitCode = 1;
-    } else if (child.status !== 0) {
-      process.exitCode = child.status ?? 1;
-    }
-  } catch (err) {
-    console.error('[ERROR]', err?.message || err);
-    if (viteLogs) console.error('--- Vite Logs ---\n' + viteLogs.slice(-2000));
-    process.exitCode = 1;
-  } finally {
-    if (viteProc && viteProc.pid) {
-      try {
-        process.kill(-viteProc.pid, 'SIGTERM');
-      } catch {
+    await Promise.all(
+      names.map(async (name) => {
+        // One browser each: pages of the same browser would share a single GPU process
+        const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
         try {
-          viteProc.kill('SIGTERM');
-        } catch {}
-      }
-      await new Promise((r) => setTimeout(r, 400));
-      try {
-        process.kill(-viteProc.pid, 'SIGKILL');
-      } catch {}
-    }
-    console.error(`[INFO] Shut down Vite server on port ${PORT}.`);
+          const g = await openGame(browser, url, name);
+          await SCENARIOS[name](g);
+          await g.finish();
+        } catch (err) {
+          check(`${name}: cenário interrompido`, false, String(err?.message || err).split('\n')[0]);
+        } finally {
+          await browser.close();
+        }
+      })
+    );
+  } finally {
+    await server.close();
   }
+  const failed = results.filter((r) => !r.ok);
+  console.log(`\n${results.length - failed.length}/${results.length} verificações passaram. Capturas em ${path.relative(process.cwd(), OUT)}/`);
+  process.exit(failed.length ? 1 : 0);
 }
 
 main();

@@ -7,6 +7,7 @@ import { createPlayerController } from './player/controller.js';
 import { createSoundEngine } from './audio/soundEngine.js';
 import { createFXManager } from './fx/particles.js';
 import { createUI } from './ui/hud.js';
+import { createPostFX } from './render/postfx.js';
 
 const FIXED_DT = 1 / 60;
 const MAX_FRAME_DT = 0.05;
@@ -38,11 +39,10 @@ function initGame() {
   // Renderer setup
   const renderer = new THREE.WebGLRenderer({
     canvas,
-    antialias: true,
+    antialias: false, // the HDR scene target carries its own MSAA
     powerPreference: 'high-performance',
   });
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.15;
+  renderer.toneMapping = THREE.NoToneMapping; // graded in postfx
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.setSize(window.innerWidth, window.innerHeight);
@@ -52,14 +52,16 @@ function initGame() {
   const camera = new THREE.PerspectiveCamera(
     72,
     window.innerWidth / Math.max(1, window.innerHeight),
-    0.1,
-    360
+    0.05,
+    420
   );
   camera.rotation.order = 'YXZ';
   scene.add(camera);
 
   // Subsystems
-  const world = createWorld(scene, eventBus, state.quality);
+  const textureScale = Number(new URLSearchParams(window.location.search).get('tex')) || 1;
+  const world = createWorld(scene, eventBus, state.quality, renderer, textureScale);
+  const post = createPostFX(renderer);
   const creatureManager = createCreatureManager(scene, world, eventBus);
   const playerController = createPlayerController(camera, scene, canvas, eventBus);
   const soundEngine = createSoundEngine(eventBus);
@@ -72,21 +74,28 @@ function initGame() {
     const preset = CONFIG.QUALITY_PRESETS[resolved];
     state.quality = resolved;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, preset.pixelRatio);
-    renderer.setPixelRatio(dpr);
+    post.setQuality(resolved);
     renderer.shadowMap.enabled = Boolean(preset.shadows);
     renderer.shadowMap.needsUpdate = true;
 
     world.setQuality(preset);
-    renderer.setSize(window.innerWidth, window.innerHeight);
+    playerController.setShadows(Boolean(preset.shadows));
+    applyResolution();
   }
 
-  // Apply initial renderer preset (world already received state.quality)
-  {
-    const preset = CONFIG.QUALITY_PRESETS[state.quality];
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, preset.pixelRatio));
-    renderer.shadowMap.enabled = Boolean(preset.shadows);
+  // Dynamic resolution: trades pixels, never frame pacing. `resScale` is steered
+  // by the smoothed frame time in animate().
+  let resScale = 1;
+  let resLocked = false;
+  function applyResolution() {
+    const preset = CONFIG.QUALITY_PRESETS[state.quality] || CONFIG.QUALITY_PRESETS.high;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, preset.pixelRatio) * resScale);
+    renderer.setSize(window.innerWidth, Math.max(1, window.innerHeight));
+    post.setSize(canvas.width, canvas.height);
   }
+  renderer.shadowMap.enabled = Boolean(CONFIG.QUALITY_PRESETS[state.quality].shadows);
+  world.registerSpotShadow(playerController.flashlight);
+  applyResolution();
 
   // Scratch vectors (zero per-frame allocations)
   const playerPosVec = new THREE.Vector3(
@@ -106,9 +115,11 @@ function initGame() {
   let isStarting = false;
   let rafId = 0;
   let disposed = false;
+  let frozen = new URLSearchParams(window.location.search).has('freeze');
 
   // Rolling FPS tracker
   let fpsSmooth = 60;
+  let resTimer = -3; // ignore boot hitches
 
   function updatePlayerVectors() {
     const p = state.player;
@@ -129,7 +140,9 @@ function initGame() {
     const camY = groundY + 3.45 + Math.sin(t * 0.23) * 0.35;
 
     camera.position.set(camX, camY, camZ);
-    titleLookTarget.set(Math.sin(t * 0.11) * 1.4, 5.2 + Math.cos(t * 0.15) * 0.25, 6.0);
+    // Wide screens frame the cabin on the right, leaving the left for the title
+    const shift = camera.aspect > 1.2 ? -6.4 : 0;
+    titleLookTarget.set(shift + Math.sin(t * 0.11) * 1.4, 5.2 + Math.cos(t * 0.15) * 0.25, 6.0);
     camera.lookAt(titleLookTarget);
     camera.rotation.order = 'YXZ';
     playerPosVec.set(camX, camY, camZ);
@@ -384,9 +397,8 @@ function initGame() {
     const h = Math.max(1, window.innerHeight);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
-    const preset = CONFIG.QUALITY_PRESETS[state.quality] || CONFIG.QUALITY_PRESETS.high;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, preset.pixelRatio));
-    renderer.setSize(w, h);
+    applyResolution();
+    if (frozen) renderFrame(); // resizing clears the canvas and no loop will refill it
   }
   window.addEventListener('resize', onResize);
 
@@ -397,8 +409,24 @@ function initGame() {
   // Ensure controller caches world/state refs cleanly while keeping title camera intact
   ui.update(0, state);
 
+  const postInputs = {
+    moon: world.lights.moon,
+    lamp: world.lights.lamp,
+    spot: playerController.flashlight,
+    fear: 0,
+    hurt: 0,
+    exposure: 1,
+    mist: 1,
+  };
   function renderFrame() {
-    renderer.render(scene, camera);
+    const p = state.player;
+    const live = state.screen === 'playing' || state.screen === 'paused';
+    const lost = live ? Math.max(0, 1 - p.sanity / 55) * 0.55 : 0;
+    postInputs.fear = Math.min(1, Math.max(lost, live ? (p.staticIntensity || 0) * 0.8 : 0));
+    postInputs.hurt = live ? Math.min(1, (p.damageFlash || 0) * 0.7 + Math.max(0, 0.35 - p.health / 100)) : 0;
+    postInputs.exposure = 1.18;
+    post.render(scene, camera, postInputs);
+    world.afterRender();
     state.drawCalls = renderer.info.render.calls;
   }
 
@@ -479,6 +507,7 @@ function initGame() {
   function animate(now) {
     if (disposed) return;
     rafId = requestAnimationFrame(animate);
+    if (frozen) return;
 
     const rawDt = Math.max(0, (now - lastFrameTime) * 0.001);
     lastFrameTime = now;
@@ -487,6 +516,16 @@ function initGame() {
       const instFps = 1 / rawDt;
       fpsSmooth = fpsSmooth * 0.9 + instFps * 0.1;
       state.fps = Math.round(fpsSmooth);
+      resTimer += rawDt;
+      if (!resLocked && resTimer > 1.2) {
+        resTimer = 0;
+        const next = fpsSmooth < 50 ? resScale * 0.88 : fpsSmooth > 58.5 ? resScale * 1.05 : resScale;
+        const clamped = Math.min(1, Math.max(0.5, next));
+        if (Math.abs(clamped - resScale) > 0.02) {
+          resScale = clamped;
+          applyResolution();
+        }
+      }
     }
 
     const frameDt = Math.min(rawDt, MAX_FRAME_DT);
@@ -587,6 +626,17 @@ function initGame() {
   };
 
   window.__VOID_DEBUG__ = {
+    /** Stop the realtime loop and dynamic resolution so captures are deterministic. */
+    freeze(on = true) {
+      frozen = on;
+      resLocked = on;
+      if (on) {
+        resScale = 1;
+        applyResolution();
+      }
+    },
+    triangles: () => renderer.info.render.triangles,
+    scene,
     teleportPlayer(x, z, yaw = 0, pitch = 0) {
       playerController.setPosition(x, z, yaw, pitch);
       updatePlayerVectors();
@@ -620,8 +670,9 @@ function initGame() {
         portalPos: CONFIG.PORTAL_POS,
       };
     },
-    collectShard(id) {
+    collectShard(id, draw = true) {
       const res = world.consumeInteractable(id, state);
+      if (!draw) return res;
       world.update(0, simElapsed, state, playerPosVec);
       renderFrame();
       ui.update(0, state);
@@ -734,6 +785,7 @@ function initGame() {
     fxManager.dispose();
     soundEngine.dispose();
     ui.dispose();
+    post.dispose();
     renderer.dispose();
   }
 
@@ -747,4 +799,24 @@ function initGame() {
   rafId = requestAnimationFrame(animate);
 }
 
-initGame();
+function boot() {
+  const veil = document.getElementById('boot');
+  try {
+    initGame();
+    if (veil) {
+      veil.classList.add('is-done');
+      setTimeout(() => veil.remove(), 1000);
+    }
+  } catch (err) {
+    console.error(err);
+    if (veil) {
+      veil.textContent = 'Não foi possível abrir a floresta neste navegador.';
+      const hint = document.createElement('small');
+      hint.textContent = 'O jogo precisa de WebGL 2. Ative a aceleração de hardware ou tente outro navegador.';
+      veil.appendChild(hint);
+    }
+  }
+}
+
+// Let the boot screen paint before world generation takes the main thread
+requestAnimationFrame(() => setTimeout(boot, 0));

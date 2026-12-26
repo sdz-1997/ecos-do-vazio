@@ -452,6 +452,7 @@ export function createCreatureManager(scene, world, eventBus) {
       }
     }
 
+    const shadowCutoff = secondNearest() + 0.25;
     let maxStaticTarget = 0;
     let sanityDrainRate = 0;
     let anyChasing = false;
@@ -744,6 +745,8 @@ export function createCreatureManager(scene, world, eventBus) {
       const isVisible = dist < spec.maxVisibleDist || c.revealedTimer > 0;
       c.mesh.visible = isVisible;
       if (!isVisible) continue;
+      // Only the two closest cast shadows: each caster costs one draw per shadow map
+      c._model.setShadow(dist < 14 && dist <= shadowCutoff);
 
       // Update reveal / windup / hit emissive states
       const revealGlow = c.revealedTimer > 0 ? Math.min(1, c.revealedTimer / 1.0) : 0;
@@ -785,6 +788,20 @@ export function createCreatureManager(scene, world, eventBus) {
       const currBpm = state.player.heartbeatRate || 62;
       state.player.heartbeatRate = currBpm + (targetBpm - currBpm) * Math.min(1, safeDt * 2.5);
     }
+  }
+
+  /** Distance of the second closest creature (as of the previous step). */
+  function secondNearest() {
+    let a = Infinity;
+    let b = Infinity;
+    for (let i = 0; i < creatures.length; i++) {
+      const d = creatures[i].distanceToPlayer;
+      if (d < a) {
+        b = a;
+        a = d;
+      } else if (d < b) b = d;
+    }
+    return b;
   }
 
   /**

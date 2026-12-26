@@ -14,6 +14,8 @@ const MIX = {
   owl: -22, fire: -25, pulse: -17, shard: -22, broken: -18, sharpen: -26, static: -21, switchOn: -30,
   switchOff: -31, growl: -17, scream: -11, rasp: -19, laugh: -19, knife: -23, presence: -19, siren: -11,
   sirenSpeak: -14, heavyStep: -15, void: -31, rupture: -17, portalOpen: -15, portal: -19,
+  knock: -16, tap: -21, whisper: -25, glass: -17, ignite: -20, fizz: -23, thud: -17, rope: -22, bark: -20, gate: -26,
+  windup: -25, bag: -28, panic: -26, musicBox: -21, sting: -8, riser: -18, dread: -29, chase: -22,
 };
 const MASTER = 1.25;
 const MAX_VOICES = 26;
@@ -337,6 +339,8 @@ export function createSoundEngine(eventBus) {
   let breathInNext = true;
   let breathIn = 0;
   let sirenRest = 6;
+  let flareLeft = 0;
+  let flareAt = { x: 0, z: 0 };
 
   function mindOf(c) {
     let m = minds.get(c);
@@ -372,10 +376,10 @@ export function createSoundEngine(eventBus) {
       if (!cast) continue;
       const m = mindOf(c);
       const d = c.distanceToPlayer;
-      if (c.state !== 'FLEEING' && d < nearest) nearest = d;
+      if (c.state !== 'FLEEING' && !c.friend && d < nearest) nearest = d;
       m.quiet -= dt;
       if (c.state !== m.state) {
-        const calm = m.state === 'PATROL' || m.state === 'STALK';
+        const calm = m.state !== 'CHASE' && m.state !== 'WINDUP' && m.state !== 'ATTACK' && m.state !== 'STAGGERED';
         if (c.state === 'CHASE' && calm) speak(c, m, 'alert');
         else if (c.state === 'WINDUP' && m.quiet <= 0) speak(c, m, 'windup');
         else if (c.state === 'STAGGERED' || (c.state === 'FLEEING' && m.state !== 'STAGGERED')) speak(c, m, 'hurt');
@@ -384,7 +388,8 @@ export function createSoundEngine(eventBus) {
       m.next -= dt * (c.state === 'CHASE' ? 2.2 : c.state === 'STALK' ? 1.3 : 1);
       if (m.next <= 0) {
         m.next = between(...cast.every);
-        if (c.state !== 'STAGGERED') speak(c, m, 'idle');
+        // The two who remember keep quiet, and so does anyone listening to the music
+        if (c.state !== 'STAGGERED' && c.state !== 'GUARD' && c.state !== 'CALM') speak(c, m, 'idle');
       }
       // Footfalls come from distance actually covered, so they always match the body
       const walked = Math.hypot(c.x - m.x, c.z - m.z);
@@ -458,7 +463,13 @@ export function createSoundEngine(eventBus) {
 
       // The forest goes quiet when something is close. Players learn to dread that before they notice it.
       const hush = smooth(9, 27, threat);
-      bed('wind', (0.75 + corruption * 0.5) * (lost ? 0.5 : 1));
+      const mood = state.mood;
+      bed('wind', (0.75 + corruption * 0.5 + mood.gust * 1.1) * (lost ? 0.5 : 1));
+      // Bowed wood under everything when something is about; drums only when it runs
+      bed('dread', live && !state.progression.activeLore ? smooth(0.25, 0.9, mood.dread) * (1 - mood.hunt * 0.5) : 0, { outside: false, time: 1.6 });
+      bed('chase', live && !state.progression.activeLore ? smooth(0.15, 0.8, mood.hunt) * (indoors ? 0.35 : 1) : 0, { outside: false, time: mood.hunt > 0.5 ? 0.35 : 1.4 });
+      bed('fizz', flareLeft > 0 && live ? Math.min(1, flareLeft / 2) : 0, { at: flareAt, y: 0.3, ref: 2.2, time: 0.15 });
+      if (flareLeft > 0) flareLeft -= step;
       bed('night', lost ? 0 : hush * Math.pow(1 - corruption, 1.6), { time: hush < 0.5 ? 0.25 : 2.5 });
       bed('fire', 1, { outside: false, at: { x: cabin.x - 2.65, z: cabin.z + 1.25 }, y: 0.5, ref: 1.3 });
       // The nearest torch crackles; the voice slides over when another one becomes nearest
@@ -527,7 +538,11 @@ export function createSoundEngine(eventBus) {
       if (kind === 'shard') play('shard', { wet: 0.6 });
       else if (kind === 'whetstone') play('sharpen', { wet: 0.3 });
       else if (kind === 'weapon') play('metal', { wet: 0.4 });
-      else {
+      else if (kind === 'pocket') {
+        play('rustle', { wet: 0.2 });
+        if (d.kind === 'music') play('windup', { delay: 0.3, wet: 0.2 });
+        else if (d.kind === 'bottle') play('tap', { delay: 0.12, wet: 0.2, rate: 1.7, gain: 0.5 });
+      } else {
         play('rustle', { wet: 0.2 });
         play('switchOn', { delay: 0.24, wet: 0.2, rate: 0.85 });
       }
@@ -539,8 +554,44 @@ export function createSoundEngine(eventBus) {
     'lore:open': () => play('paper'),
     'lore:close': () => play('paper', { gain: 0.6, rate: 1.1 }),
     'game:gameover': () => play('rupture', { rate: 0.6, gain: 0.8 }),
+    'item:use': (d) => {
+      if (!d?.ok) return;
+      if (d.item === 'bandage') play('bag', { wet: 0.1 });
+      else if (d.item === 'pills') play('rustle', { wet: 0.1, rate: 1.5 }) && play('breathOut', { delay: 0.7, gain: 2, wet: 0.1 });
+      else if (d.item === 'bottle' || d.item === 'flare') play('swing', { wet: 0.1, rate: 0.9 });
+    },
+    'item:break': (d) => play('glass', { at: d, y: 0.2, ref: 9 }),
+    'flare:lit': (d) => {
+      play('ignite', { at: d, y: 0.2, ref: 4 });
+      flareAt = { x: d.x, z: d.z };
+      flareLeft = d.seconds;
+    },
+    'music:start': () => {
+      play('windup', { wet: 0.15 });
+      play('musicBox', { delay: 0.45, wet: 0.7, tag: 'music', rate: 0.97 });
+    },
+    'memory:lost': () => play('whisper', { wet: 0.6, gain: 1.2, rate: 0.85 }),
+    'creature:spotted': (c) => c.type === 'slender' && play('presence', { at: c, ref: 9, gain: 0.8 }),
+    'creature:flinch': (c) => play('growl', { at: c, y: 0.8, ref: 6, rate: 1.25, gain: 0.8 }),
+    'creature:blink': (c) => c.distanceToPlayer < 40 && play('snap', { at: { x: c.x, z: c.z }, y: 0.3, ref: 5, gain: 0.7 }),
+    'creature:held': (d) => play('hit', { at: d, ref: 7 }) && play('scream', { at: d, ref: 7, rate: 0.8, delay: 0.1 }),
+    'creature:remember': () => play('breathIn', { wet: 0.3, gain: 2 }),
+    'siren:call': (c) => {
+      silence((v) => v.tag === c.id, 0.05);
+      play('siren', { at: c, y: 7, ref: 40, gain: 1.25, follow: true, tag: c.id });
+      sirenRest = 30;
+    },
+    'cabin:knock': (d) => play('knock', { at: d, y: 1.4, ref: 3.5 }),
+    scare: (d) => play(d.sound, { gain: d.gain, rate: d.rate, delay: d.delay, y: d.y, ref: d.sound === 'bark' ? 9 : d.sound === 'whisper' ? 1.6 : 4, wet: 0.35, at: d.x === undefined ? undefined : { x: d.x, z: d.z } }),
+    'game:wake': () => {
+      minds.clear();
+      nextOmen = 14;
+      flareLeft = 0;
+      play('panic', { wet: 0.15 });
+    },
     'game:restart': () => {
       minds.clear();
+      flareLeft = 0;
       nextOmen = 9;
       sirenRest = 6;
     },

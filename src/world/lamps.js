@@ -65,7 +65,7 @@ function lampPost(b, x, z, yaw) {
 export function createLamps(b, spots, post) {
   const emitters = [];
   const add = (p, color, power, range, flick, haze = 1) => {
-    const e = { x: p.x, y: p.y, z: p.z, color, power, range, flick, haze, seed: emitters.length * 1.7, dist: 0 };
+    const e = { x: p.x, y: p.y, z: p.z, color, power, range, flick, haze, seed: emitters.length * 1.7, dist: 0, on: true, k: 1, shown: 1 };
     emitters.push(e);
     return e;
   };
@@ -75,10 +75,17 @@ export function createLamps(b, spots, post) {
     return p;
   });
   const bulb = lampPost(b, post.x, post.z, post.yaw);
-  add({ x: bulb.x, y: bulb.y - 0.05, z: bulb.z }, new THREE.Color(1.0, 0.70, 0.40), 26, 22, 0.02, 0.75);
+  add({ x: bulb.x, y: bulb.y - 0.05, z: bulb.z }, new THREE.Color(1.0, 0.70, 0.40), 26, 22, 0.02, 0.75).bulb = true;
+
+  // Off until something needs light of its own: a flare, or a face
+  const cue = add({ x: 0, y: -50, z: 0 }, new THREE.Color(1, 1, 1), 0, 14, 0.3, 1);
+  cue.on = false;
+  cue.k = 0;
 
   const lights = [];
   const slots = [];
+  let flames3d = null;
+  const place3d = new THREE.Matrix4();
 
   function finish(parent) {
     for (let i = 0; i < POOL; i++) {
@@ -103,8 +110,9 @@ export function createLamps(b, spots, post) {
         void main() {
           vUv = uv;
           vec3 c = instanceMatrix[3].xyz; vS = c.x * 3.7 + c.z * 1.9;
+          float k = instanceMatrix[1].y;
           vec3 to = cameraPosition - c; vec3 r = normalize(vec3(to.z, 0.0, -to.x));
-          gl_Position = projectionMatrix * viewMatrix * vec4(c + r * position.x + vec3(0.0, position.y, 0.0), 1.0);
+          gl_Position = projectionMatrix * viewMatrix * vec4(c + r * position.x * sqrt(k) + vec3(0.0, position.y * k, 0.0), 1.0);
         }`,
       fragmentShader: /* glsl */ `
         varying vec2 vUv; varying float vS; uniform float uTime;
@@ -130,13 +138,59 @@ export function createLamps(b, spots, post) {
     flames.forEach((p, i) => mesh.setMatrixAt(i, m.makeTranslation(p.x, p.y, p.z)));
     mesh.frustumCulled = false;
     parent.add(mesh);
+    flames3d = mesh;
+  }
+
+  /** Blows a torch out, or lets it catch again. */
+  function setLit(e, on) {
+    e.on = on;
+  }
+
+  /** The one free light. Call every step it is needed; it fades by itself otherwise. */
+  let cueHold = 0;
+  function flash(x, y, z, color, power, range = 14, haze = 1) {
+    cue.x = x;
+    cue.y = y;
+    cue.z = z;
+    cue.color.copy(color);
+    cue.power = power;
+    cue.range = range;
+    cue.haze = haze;
+    cue.on = true;
+    cue.k = 1;
+    cueHold = 0.06;
+  }
+
+  /** Is this spot in somebody's light? */
+  function isLit(x, z) {
+    for (let i = 0; i < emitters.length; i++) {
+      const e = emitters[i];
+      if (e.k > 0.4 && Math.hypot(e.x - x, e.z - z) < e.range * 0.36) return true;
+    }
+    return false;
   }
 
   const chosen = new Array(POOL).fill(null);
   let px = 1e9;
   let pz = 1e9;
 
-  function update(dt, t, pos) {
+  /** `unease` 0..1 lowers every flame; `gust` makes them lie down for a moment. */
+  function update(dt, t, pos, unease = 0, gust = 0) {
+    if (cueHold > 0) cueHold -= dt;
+    else cue.on = false;
+    for (let i = 0; i < emitters.length; i++) {
+      const e = emitters[i];
+      const goal = e.on ? 1 : 0;
+      e.k += (goal - e.k) * Math.min(1, dt * (e.on ? 1.1 : 7));
+      if (!e.on && e.k < 0.02) e.k = 0;
+      const size = e.k * (1 - gust * 0.45);
+      if (e.flame && Math.abs(size - e.shown) > 0.012) {
+        e.shown = size;
+        const p = flames[i];
+        flames3d.setMatrixAt(i, place3d.makeScale(1, Math.max(size, 0.0001), 1).setPosition(p.x, size > 0.02 ? p.y : -60, p.z));
+        flames3d.instanceMatrix.needsUpdate = true;
+      }
+    }
     if (pos) {
       const jumped = Math.hypot(pos.x - px, pos.z - pz) > 12;
       px = pos.x;
@@ -144,7 +198,7 @@ export function createLamps(b, spots, post) {
       for (let k = 0; k < POOL; k++) chosen[k] = null;
       for (let i = 0; i < emitters.length; i++) {
         const e = emitters[i];
-        e.dist = Math.hypot(e.x - px, e.z - pz) - e.range * 0.5;
+        e.dist = e === cue ? (e.k > 0 ? -1e6 : 1e9) : e.k > 0 ? Math.hypot(e.x - px, e.z - pz) - e.range * 0.5 : 1e8;
         for (let k = 0; k < POOL; k++) {
           if (chosen[k] && chosen[k].dist <= e.dist) continue;
           for (let j = POOL - 1; j > k; j--) chosen[j] = chosen[j - 1];
@@ -153,8 +207,9 @@ export function createLamps(b, spots, post) {
         }
       }
       for (const s of slots) {
-        if (s.e && chosen.includes(s.e)) s.level = Math.min(1, s.level + dt * 1.6);
-        else s.level = jumped ? 0 : Math.max(0, s.level - dt * 2.4);
+        if (s.e === cue && cue.k > 0) s.level = 1;
+        else if (s.e && chosen.includes(s.e)) s.level = Math.min(1, s.level + dt * 1.6);
+        else s.level = jumped || cue.k > 0 ? 0 : Math.max(0, s.level - dt * 2.4);
         if (s.level > 0 && s.e) continue;
         s.e = null;
         for (let k = 0; k < POOL && !s.e; k++) {
@@ -180,10 +235,12 @@ export function createLamps(b, spots, post) {
       l.position.set(e.x + f * 0.012, e.y + f * 0.02, e.z);
       l.color.copy(e.color);
       l.distance = e.range;
-      l.intensity = (e.indoor ? seen : 1) * e.power * level * (1 + f * e.flick);
+      // The bulb on the post has a bad contact, and it gets worse when something is near
+      const bad = e.bulb && Math.sin(t * 1.7) + Math.sin(t * 0.63 + 2) > 1.55 - unease * 1.5 && Math.sin(t * 43) * Math.sin(t * 17.3) > -0.1 ? 0.12 : 1;
+      l.intensity = (e.indoor ? seen : 1) * e.power * level * e.k * bad * (1 - gust * 0.35) * (1 + f * (e.flick + unease * (e.flame ? 0.16 : 0)));
       l.userData.haze = e.haze;
     }
   }
 
-  return { add, finish, update, lights, emitters };
+  return { add, finish, update, lights, emitters, setLit, flash, isLit };
 }

@@ -1,7 +1,8 @@
 import '@fontsource/im-fell-english/latin-400.css';
 import '@fontsource/im-fell-english-sc/latin-400.css';
 import '@fontsource/reenie-beanie/latin-400.css';
-import { CONFIG } from '../core/config.js';
+import { CONFIG, ITEMS } from '../core/config.js';
+import { ending, FORGOTTEN_SHORT, INTRO } from '../world/story.js';
 import { missingPoster, notebookPage } from './paper.js';
 
 const MAX_TOASTS = 1;
@@ -13,8 +14,6 @@ const COMPASS_HALF_SPAN_PX = 110;
 // Positive bearing maps right (+X); verify against player controller if sign differs.
 const BEARING_RIGHT_SIGN = 1;
 
-const VICTORY_TEXT =
-  'Do outro lado era estrada. Cinco da manhã, um caminhão passando. O motorista jurou que não tem mata nenhuma ali.';
 const DEFAULT_DEATH = 'Você não viu o que era.';
 
 function normalizeAngle(rad) {
@@ -55,7 +54,7 @@ function normalizeTone(tone) {
 }
 
 const CONTROLS =
-  'WASD anda, mouse olha, F lanterna, C agacha, Shift corre, E pega e lê, clique usa o facão, Q solta o pulso, Esc para.';
+  'WASD anda, mouse olha, F lanterna, C agacha, Shift corre, E pega e lê, clique usa o facão, 1 a 5 usa o que tem no bolso, Q solta o pulso, Tab mostra o bolso, Esc para.';
 
 /**
  * Menus, notes and the in-game markings. The rule for play: two small lines in the
@@ -97,6 +96,9 @@ export function createUI(rootEl, eventBus, actions = {}) {
         <span data-role="prompt-text"></span>
         <div class="hud-ring"><b data-role="prompt-verb"></b><i>E</i></div>
       </div>
+      <ul class="hud-pocket" data-role="pocket">
+        ${Object.entries(ITEMS).map(([k, i]) => `<li data-item="${k}" class="is-hidden"><i>${i.key}</i><span>${i.name}</span><b></b></li>`).join('')}
+      </ul>
       <div class="hud-body" data-role="vitals">
         ${[['health', 'vida'], ['stamina', 'fôlego'], ['sanity', 'lucidez'], ['blade', 'facão']]
           .map(([key, word]) => `<div class="stroke stroke--${key}" data-role="${key}"><span>${word}</span><i><u></u></i></div>`)
@@ -120,6 +122,7 @@ export function createUI(rootEl, eventBus, actions = {}) {
               </select>
             </label>
             <button id="mute-btn" type="button" aria-pressed="false">Som ligado</button>
+            <button id="scares-btn" type="button" aria-pressed="true">Sustos fortes</button>
           </div>
         </div>
       </div>
@@ -133,6 +136,7 @@ export function createUI(rootEl, eventBus, actions = {}) {
         <button id="restart-btn" type="button">Começar de novo</button>
         <div data-role="pause-options"></div>
       </div>
+      <p class="end-message is-hidden" data-role="forgot"></p>
       <p class="aside">${CONTROLS}</p>
     </section>
 
@@ -140,7 +144,15 @@ export function createUI(rootEl, eventBus, actions = {}) {
       <h2 data-role="end-title"></h2>
       <p class="end-message" data-role="end-message"></p>
       <p class="end-tally" data-role="end-tally"></p>
-      <div class="menu"><button id="play-again-btn" type="button">Tentar de novo</button></div>
+      <div class="menu">
+        <button id="wake-btn" type="button">Acordar no poste</button>
+        <button id="play-again-btn" type="button">Começar do zero</button>
+      </div>
+    </section>
+
+    <section class="intro is-hidden" data-role="intro" aria-live="polite">
+      <p data-role="intro-line"></p>
+      <button type="button" id="skip-intro-btn">Pular</button>
     </section>
 
     <section class="screen lore-overlay is-hidden" data-role="lore-overlay" role="dialog" aria-modal="true" aria-label="Bilhete">
@@ -189,6 +201,14 @@ export function createUI(rootEl, eventBus, actions = {}) {
     endMessage: role('end-message'),
     endTally: role('end-tally'),
     playAgainBtn: q('#play-again-btn'),
+    wakeBtn: q('#wake-btn'),
+    scaresBtn: q('#scares-btn'),
+    forgot: role('forgot'),
+    intro: role('intro'),
+    introLine: role('intro-line'),
+    skipBtn: q('#skip-intro-btn'),
+    pocket: Object.fromEntries(Object.keys(ITEMS).map((k) => [k, q(`[data-item="${k}"]`)])),
+    pocketList: role('pocket'),
     loreOverlay: role('lore-overlay'),
     page: role('page'),
     loreTitle: role('lore-title'),
@@ -225,6 +245,55 @@ export function createUI(rootEl, eventBus, actions = {}) {
   // Toast lifecycle stack driven smoothly by update(dt, state)
   const activeToasts = [];
   let hitReticleTimer = 0;
+  let pocketHold = 0;
+  let pocketShown = false;
+  let tabDown = false;
+
+  // --- First words ---
+  let introAt = -1;
+  let introLeft = 0;
+  let introDone = null;
+  function introNext() {
+    introAt++;
+    if (introAt >= INTRO.length) {
+      introAt = -1;
+      refs.intro.classList.add('is-hidden');
+      const done = introDone;
+      introDone = null;
+      done?.();
+      return;
+    }
+    refs.introLine.textContent = INTRO[introAt];
+    refs.introLine.classList.remove('is-in');
+    void refs.introLine.offsetWidth; // restart the fade
+    refs.introLine.classList.add('is-in');
+    introLeft = 1.9 + INTRO[introAt].length * 0.052;
+  }
+  function playIntro(done) {
+    introDone = done;
+    introAt = -1;
+    refs.intro.classList.remove('is-hidden');
+    introNext();
+  }
+  function endIntro() {
+    if (!introDone) return;
+    introAt = INTRO.length;
+    introNext();
+  }
+  const onIntroKey = (e) => {
+    if (e.code === 'Tab') {
+      if (cache.screen === 'playing') e.preventDefault();
+      tabDown = e.type === 'keydown';
+    }
+    if (e.type !== 'keydown' || e.repeat || !introDone) return;
+    if (e.code === 'Escape') endIntro();
+    else if (e.code === 'Enter' || e.code === 'Space' || e.code === 'KeyE') introNext();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  window.addEventListener('keydown', onIntroKey, true);
+  window.addEventListener('keyup', onIntroKey, true);
   let fpsRefreshTimer = 0;
 
   function showToast(text, tone = 'neutral') {
@@ -286,7 +355,12 @@ export function createUI(rootEl, eventBus, actions = {}) {
 
       // One set of options, moved to whichever menu is open
       if (screen === 'title') refs.titleOptions.appendChild(refs.options);
-      else if (screen === 'paused') refs.pauseOptions.appendChild(refs.options);
+      else if (screen === 'paused') {
+        refs.pauseOptions.appendChild(refs.options);
+        const n = CONFIG.MEMORY - (state.progression?.memory ?? CONFIG.MEMORY);
+        refs.forgot.classList.toggle('is-hidden', n < 1);
+        refs.forgot.textContent = `Você já esqueceu ${FORGOTTEN_SHORT.slice(0, n).join(', ')}.`;
+      }
 
       if (screen === 'title') {
         clearToasts();
@@ -296,18 +370,21 @@ export function createUI(rootEl, eventBus, actions = {}) {
 
     if (screen === 'gameover' || screen === 'victory') {
       const prog = state.progression || {};
-      const sig = `${screen}|${state.deathReason || ''}|${prog.shardsCollected}|${Math.floor(state.elapsed || 0)}`;
+      const sig = `${screen}|${state.deathReason || ''}|${prog.deaths}|${prog.memory}|${prog.remembered.length}|${Math.floor(state.elapsed || 0)}`;
       if (cache.endSignature !== sig) {
         cache.endSignature = sig;
         const won = screen === 'victory';
         const found = prog.shardsCollected ?? 0;
         refs.endOverlay.classList.toggle('is-gameover', !won);
-        refs.endTitle.textContent = won ? 'Você saiu' : 'Você morreu';
-        refs.endMessage.textContent = won ? VICTORY_TEXT : state.deathReason || DEFAULT_DEATH;
+        const end = won ? ending(prog) : null;
+        const lost = !won && prog.memory < 1;
+        refs.endTitle.textContent = won ? end.title : lost ? 'Você ficou' : 'Você morreu';
+        refs.endMessage.textContent = won ? end.text : lost ? `${state.deathReason || DEFAULT_DEATH}\nVocê acorda no poste e não lembra o que veio fazer. Então senta e espera alguém passar.` : state.deathReason || DEFAULT_DEATH;
         refs.endTally.textContent = won
-          ? `Levou ${formatDuration(state.elapsed)}.`
-          : `Durou ${formatDuration(state.elapsed)}. Achou ${found} de ${CONFIG.TOTAL_SHARDS}.`;
-        refs.playAgainBtn.textContent = won ? 'Jogar outra vez' : 'Tentar de novo';
+          ? `Levou ${formatDuration(state.elapsed)}. ${prog.deaths ? `Morreu ${prog.deaths} ${prog.deaths > 1 ? 'vezes' : 'vez'}.` : 'Sem morrer nenhuma vez.'}`
+          : `Durou ${formatDuration(state.elapsed)}. Achou ${found} de ${CONFIG.TOTAL_SHARDS}.${lost ? '' : ` Vai acordar sem lembrar ${FORGOTTEN_SHORT[CONFIG.MEMORY - prog.memory - 1]}.`}`;
+        refs.wakeBtn.classList.toggle('is-hidden', won || lost);
+        refs.playAgainBtn.textContent = won ? 'Jogar outra vez' : 'Começar do zero';
       }
     }
   }
@@ -338,6 +415,15 @@ export function createUI(rootEl, eventBus, actions = {}) {
       refs.muteBtn.textContent = muted ? 'Som desligado' : 'Som ligado';
     }
 
+    const caught = (state.mood?.caught || 0) > 0;
+    if (caught !== cache.caught) rootEl.classList.toggle('is-caught', (cache.caught = caught));
+    if (cache.scares !== state.scares) {
+      cache.scares = state.scares;
+      refs.scaresBtn.setAttribute('aria-pressed', String(state.scares));
+      refs.scaresBtn.textContent = state.scares ? 'Sustos fortes' : 'Sustos leves';
+    }
+    if (introDone && (introLeft -= safeDt) <= 0) introNext();
+
     // Lore modal visibility
     const lore = progression.activeLore;
     const loreKey = lore ? `${lore.title || ''}|${lore.body || ''}` : '';
@@ -349,11 +435,11 @@ export function createUI(rootEl, eventBus, actions = {}) {
         refs.loreTitle.textContent = lore.title || '';
         refs.loreBody.textContent = lore.body || '';
         const sheet = refs.page.parentElement;
-        const poster = Boolean(lore.poster);
-        sheet.classList.toggle('page--poster', poster);
+        const poster = lore.poster;
+        sheet.classList.toggle('page--poster', Boolean(poster));
         refs.loreAside.textContent = lore.aside || '';
         if (poster) {
-          const art = missingPoster(760);
+          const art = missingPoster(760, poster);
           refs.page.width = art.width;
           refs.page.height = art.height;
           refs.page.getContext('2d').drawImage(art, 0, 0);
@@ -388,12 +474,31 @@ export function createUI(rootEl, eventBus, actions = {}) {
       refs.count.textContent = shards ? `${shards} de ${CONFIG.TOTAL_SHARDS}` : '';
     }
 
-    const task = progression.portalOpen ? 'Corra pro arco' : inventory.hasFlashlight || shards ? 'Ache os dez pedaços do arco' : 'Entre no casebre';
+    const task = progression.slip ? progression.slip : progression.portalOpen ? 'Corra pro arco' : inventory.hasFlashlight || shards ? 'Ache os dez pedaços do arco' : 'Entre no casebre';
     if (cache.task !== task) {
       cache.task = task;
       refs.task.textContent = task;
-      refs.pauseTask.textContent = task;
+      if (!progression.slip) refs.pauseTask.textContent = task;
     }
+
+    // The pocket shows itself when something goes in or out, and while Tab is held
+    const items = inventory.items || {};
+    let any = false;
+    for (const k in ITEMS) {
+      const n = items[k] || 0;
+      const wound = k !== 'music' ? '' : inventory.musicLeft > 0 ? 'tocando' : inventory.musicCooldown > 0 ? `${Math.ceil(inventory.musicCooldown)}s` : '';
+      const text = wound || (n > 1 ? String(n) : '');
+      if (n) any = true;
+      if (cache[k] === `${n}|${text}`) continue;
+      const count = (cache[k] || '0|').split('|')[0] !== String(n);
+      cache[k] = `${n}|${text}`;
+      refs.pocket[k].classList.toggle('is-hidden', !n);
+      refs.pocket[k].lastElementChild.textContent = text;
+      if (count) pocketHold = 5;
+    }
+    pocketHold = Math.max(0, pocketHold - safeDt);
+    const open = any && (pocketHold > 0 || tabDown || inventory.musicLeft > 0);
+    if (open !== pocketShown) refs.pocketList.classList.toggle('is-shown', (pocketShown = open));
 
     // A single notch slides along the top edge towards the nearest piece (or the arch)
     const bearing = normalizeAngle((combat.nearestShardBearing ?? 0) * BEARING_RIGHT_SIGN);
@@ -460,6 +565,10 @@ export function createUI(rootEl, eventBus, actions = {}) {
   refs.resumeBtn.addEventListener('click', onResumeClick);
   refs.restartBtn.addEventListener('click', onRestartClick);
   refs.playAgainBtn.addEventListener('click', onPlayAgainClick);
+  refs.wakeBtn.addEventListener('click', () => actions.onWake?.());
+  refs.scaresBtn.addEventListener('click', () => actions.onScaresToggle?.());
+  refs.skipBtn.addEventListener('click', endIntro);
+  refs.introLine.addEventListener('click', introNext);
   refs.muteBtn.addEventListener('click', onMuteClick);
   refs.closeLoreBtn.addEventListener('click', onCloseLoreClick);
   refs.qualitySelect.addEventListener('change', onQualityChange);
@@ -483,6 +592,8 @@ export function createUI(rootEl, eventBus, actions = {}) {
   }
 
   function dispose() {
+    window.removeEventListener('keydown', onIntroKey, true);
+    window.removeEventListener('keyup', onIntroKey, true);
     refs.startBtn.removeEventListener('click', onStartClick);
     refs.resumeBtn.removeEventListener('click', onResumeClick);
     refs.restartBtn.removeEventListener('click', onRestartClick);
@@ -502,6 +613,8 @@ export function createUI(rootEl, eventBus, actions = {}) {
   return {
     update,
     showToast,
+    playIntro,
+    endIntro,
     dispose,
   };
 }

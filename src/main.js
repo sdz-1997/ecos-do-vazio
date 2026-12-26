@@ -6,6 +6,9 @@ import { createCreatureManager } from './entities/creatures.js';
 import { createPlayerController } from './player/controller.js';
 import { createSoundEngine } from './audio/soundEngine.js';
 import { createFXManager } from './fx/particles.js';
+import { createScares } from './fx/scares.js';
+import { createPockets } from './player/pockets.js';
+import { FIRST, FORGOTTEN, REMEMBER, REMEMBER_AFTER } from './world/story.js';
 import { createUI } from './ui/hud.js';
 import { createPostFX } from './render/postfx.js';
 import { loadAssets } from './render/assets.js';
@@ -68,6 +71,8 @@ function initGame() {
   const soundEngine = createSoundEngine(eventBus);
   soundEngine.setFlames(world.emitters.filter((e) => e.flame));
   const fxManager = createFXManager(scene, camera, eventBus);
+  const pockets = createPockets({ camera, world, creatures: creatureManager, eventBus });
+  const scares = createScares({ scene, camera, world, creatures: creatureManager, eventBus, addTrauma: fxManager.addTrauma });
 
   function applyQuality(qualityKey) {
     const resolved = Object.prototype.hasOwnProperty.call(CONFIG.QUALITY_PRESETS, qualityKey)
@@ -94,6 +99,7 @@ function initGame() {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, preset.pixelRatio) * resScale);
     renderer.setSize(window.innerWidth, Math.max(1, window.innerHeight));
     post.setSize(canvas.width, canvas.height);
+    world.pixelHeight = canvas.height;
   }
   renderer.shadowMap.enabled = Boolean(CONFIG.QUALITY_PRESETS[state.quality].shadows);
   world.registerSpotShadow(playerController.flashlight);
@@ -187,7 +193,8 @@ function initGame() {
     Object.assign(state.inventory, fresh.inventory);
     Object.assign(state.combat, fresh.combat);
     Object.assign(state.progression, fresh.progression);
-    state.progression.collectedShardIds = [];
+    Object.assign(state.mood, fresh.mood);
+    said.clear();
 
     simElapsed = 0;
     accumulator = 0;
@@ -196,12 +203,51 @@ function initGame() {
     world.reset();
     creatureManager.reset();
     fxManager.reset();
+    pockets.reset();
+    scares.reset();
+    playerController.setTaken(false);
     playerController.reset(state);
     playerController.setPosition(CONFIG.SPAWN_POS.x, CONFIG.SPAWN_POS.z, 0, 0.05);
     updatePlayerVectors();
 
     // Sync world shadow focus & lighting immediately on spawn
     world.update(0, ambientElapsed, state, playerPosVec);
+  }
+
+  /** Death here is not the end: back at the lamp post with everything found, and one thing less in the head. */
+  function wakeAgain() {
+    if (state.screen !== 'gameover' || state.progression.memory < 1) return;
+    const p = state.player;
+    Object.assign(p, { health: p.maxHealth, stamina: p.maxStamina, sanity: 75, killer: null, sirenRumble: 0 });
+    Object.assign(state.mood, { dread: 0, hunt: 0, gust: 0, caught: 0 });
+    state.inventory.battery = Math.max(35, state.inventory.battery);
+    if (state.inventory.hasWeapon) state.inventory.weaponDurability = Math.max(2, state.inventory.weaponDurability);
+    state.inventory.musicLeft = 0;
+    state.deathReason = '';
+    state.screen = 'playing';
+    accumulator = 0;
+    creatureManager.scatter();
+    pockets.reset();
+    scares.reset(false);
+    playerController.setTaken(false);
+    playerController.reset(state);
+    playerController.setPosition(CONFIG.SPAWN_POS.x, CONFIG.SPAWN_POS.z, 0, 0.05);
+    updatePlayerVectors();
+    world.update(0, simElapsed, state, playerPosVec);
+    safeRequestPointerLock();
+    eventBus.emit('game:wake', { memory: state.progression.memory });
+    ui.showToast(FORGOTTEN[CONFIG.MEMORY - state.progression.memory - 1] || 'O poste. De novo.');
+  }
+
+  /** Everything that ends a life goes through here. */
+  function die() {
+    const prog = state.progression;
+    state.mood.caught = 0;
+    state.screen = 'gameover';
+    prog.deaths++;
+    prog.memory = Math.max(0, prog.memory - 1);
+    safeExitPointerLock();
+    eventBus.emit('game:gameover', { reason: state.deathReason, memory: prog.memory });
   }
 
   function startGame() {
@@ -226,8 +272,12 @@ function initGame() {
         world.update(0, simElapsed, state, playerPosVec);
 
         safeRequestPointerLock();
+        state.progression.intro = true;
+        ui.playIntro(() => {
+          state.progression.intro = false;
+          ui.showToast('Tem uma casa ali. Com luz acesa.');
+        });
         eventBus.emit('game:start', { quality: state.quality });
-        ui.showToast('Tem uma casa ali. Com luz acesa.');
       } else if (state.screen === 'paused') {
         resumeGame();
       }
@@ -293,6 +343,10 @@ function initGame() {
     onQualityChange: onQualitySelected,
     onMuteToggle: toggleMute,
     onCloseLore: closeLore,
+    onWake: wakeAgain,
+    onScaresToggle: () => {
+      state.scares = !state.scares;
+    },
   });
 
   // EventBus gameplay feedback & state listeners
@@ -301,10 +355,19 @@ function initGame() {
     unsubscribers.push(eventBus.on(ev, handler));
   }
 
+  /** Lines said once per run. */
+  const said = new Set();
+  const once = (key, tone) => {
+    if (said.has(key) || !FIRST[key]) return;
+    said.add(key);
+    ui.showToast(FIRST[key], tone);
+  };
+  let barks = 0;
+
   onBus('item:pickup', (data) => {
     if (!data) return;
-    if (data.message) {
-      ui.showToast(data.message, data.tone || 'info');
+    if (data.type === 'pocket') {
+      once(data.kind);
       return;
     }
     const left = CONFIG.TOTAL_SHARDS - (data.shardsCollected ?? state.progression.shardsCollected);
@@ -316,6 +379,32 @@ function initGame() {
       shard: left === 9 ? 'É um pedaço do arco. Faltam nove. Q mostra o que tem em volta.' : [8, 6, 5, 3, 2].includes(left) ? `Faltam ${['', '', 'dois', 'três', '', 'cinco', 'seis', '', 'oito'][left]}.` : '', // the rest are spoken by void:phase
     }[data.type];
     if (line) ui.showToast(line);
+  });
+
+  onBus('item:use', (d) => {
+    if (d.full) ui.showToast('Não cabe mais no bolso.');
+    else if (!d.ok && d.item === 'music' && !d.none) ui.showToast('A corda ainda está presa. Espera um pouco.');
+    else if (!d.ok && !d.none && d.item === 'bandage') ui.showToast('Não estou sangrando.');
+    else if (!d.ok && !d.none && d.item === 'pills') ui.showToast('Agora não. Guarda.');
+  });
+  onBus('item:break', (d) => {
+    if (d.fooled && !said.has('fooled')) {
+      said.add('fooled');
+      ui.showToast('Foi atrás do barulho.');
+    }
+  });
+  onBus('memory:lost', (d) => ui.showToast(FORGOTTEN[CONFIG.MEMORY - d.left - 1], 'danger'));
+  onBus('creature:remember', (d) => {
+    if (!state.progression.remembered.includes(d.who)) state.progression.remembered.push(d.who);
+    ui.showToast(REMEMBER[d.who]);
+    setTimeout(() => state.screen === 'playing' && ui.showToast(REMEMBER_AFTER[d.who]), 5200);
+  });
+  onBus('siren:call', () => once('siren'));
+  onBus('cabin:knock', () => once('knock'));
+  onBus('scare', (d) => {
+    if (d.sound !== 'bark' || d.delay) return;
+    barks++;
+    once(barks > 3 ? 'bark2' : 'bark');
   });
 
   onBus('weapon:broken', () => {
@@ -370,11 +459,6 @@ function initGame() {
     safeExitPointerLock();
   });
 
-  onBus('game:gameover', () => {
-    state.screen = 'gameover';
-    safeExitPointerLock();
-  });
-
   // Resize handler
   function onResize() {
     const w = window.innerWidth;
@@ -408,7 +492,7 @@ function initGame() {
     const lost = live ? Math.max(0, 1 - p.sanity / 55) * 0.55 : 0;
     postInputs.fear = Math.min(1, Math.max(lost, live ? (p.staticIntensity || 0) * 0.8 : 0));
     postInputs.hurt = live ? Math.min(1, (p.damageFlash || 0) * 0.7 + Math.max(0, 0.35 - p.health / 100)) : 0;
-    postInputs.exposure = 1.18;
+    postInputs.exposure = scares.blackout() ? 0 : 1.18 - (live ? state.mood.dread * 0.10 : 0);
     post.render(scene, camera, postInputs);
     world.afterRender();
     state.drawCalls = renderer.info.render.calls;
@@ -440,6 +524,25 @@ function initGame() {
       return;
     }
 
+    // The first words, over a forest that is already there
+    if (state.progression.intro) {
+      ambientElapsed += dt;
+      world.update(dt, ambientElapsed, state, playerPosVec);
+      fxManager.update(dt, ambientElapsed, state, playerPosVec);
+      soundEngine.update(dt, ambientElapsed, state);
+      return;
+    }
+
+    // Something has the player by the face: only it moves
+    if (state.mood.caught > 0) {
+      simElapsed += dt;
+      const over = scares.hold(dt, state);
+      world.update(dt, simElapsed, state, playerPosVec);
+      soundEngine.update(dt, simElapsed, state);
+      if (over) die();
+      return;
+    }
+
     // Freeze simulation timers, enemies, and resource drain while reading a lore note
     if (state.progression.activeLore !== null) {
       const savedBattery = state.inventory.battery;
@@ -465,21 +568,22 @@ function initGame() {
       updatePlayerVectors();
       creatureManager.update(dt, simElapsed, state, playerPosVec, playerFwdVec);
 
-      // Instant gameover transition if a creature strike depleted health this tick
-      if (state.player.health <= 0 && state.screen === 'playing') {
+      pockets.update(dt, state);
+      if (state.player.health <= 0) {
         state.player.health = 0;
-        if (!state.deathReason) {
-          state.deathReason = 'Ele chegou antes.';
-        }
-        state.screen = 'gameover';
-        safeExitPointerLock();
-        eventBus.emit('game:gameover', { reason: state.deathReason });
+        if (!state.deathReason) state.deathReason = 'Ele chegou antes.';
+        const killer = creatureManager.creatures.find((c) => c.id === state.player.killer);
+        if (killer && state.scares) {
+          playerController.setTaken(true);
+          scares.seize(killer, state);
+        } else die();
       } else {
         const rumble = state.player.sirenRumble || 0;
         if (rumble > 0.35 && rumble > lastSirenRumble + 0.14) {
           fxManager.addTrauma((rumble - 0.25) * 0.24);
         }
         lastSirenRumble = rumble;
+        scares.update(dt, state, playerFwdVec);
       }
     }
 
@@ -556,6 +660,7 @@ function initGame() {
       inventory: {
         hasFlashlight: Boolean(state.inventory.hasFlashlight),
         flashlightOn: Boolean(state.inventory.flashlightOn),
+        items: { ...state.inventory.items },
         battery: round2(state.inventory.battery),
         hasWeapon: Boolean(state.inventory.hasWeapon),
         weaponName: state.inventory.weaponName,
@@ -578,7 +683,11 @@ function initGame() {
         portalOpen: Boolean(prog.portalOpen),
         activePrompt: prog.activePrompt?.label || null,
         hasActiveLore: Boolean(prog.activeLore),
+        memory: prog.memory,
+        remembered: [...prog.remembered],
       },
+      director: { phase: creatureManager.director.phase, dread: round2(creatureManager.director.dread), hunters: creatureManager.director.hunters },
+      scare: scares.active,
       stats: {
         monstersRepelled: state.stats.monstersRepelled,
         hitsLanded: state.stats.hitsLanded,
@@ -592,6 +701,8 @@ function initGame() {
         dist: round2(c.distanceToPlayer),
         x: round2(c.x),
         z: round2(c.z),
+        aware: round2(c.aware),
+        friend: c.friend,
         revealed: c.revealedTimer > 0,
         isWindingUp: Boolean(c.isWindingUp),
       })),
@@ -599,13 +710,13 @@ function initGame() {
     return JSON.stringify(payload);
   };
 
-  window.advanceTime = (ms = 1000 / 60) => {
+  window.advanceTime = (ms = 1000 / 60, draw = true) => {
     const safeMs = Number.isFinite(ms) && ms > 0 ? ms : 1000 / 60;
     const steps = Math.max(1, Math.round(safeMs / (1000 / 60)));
     for (let i = 0; i < steps; i++) {
       stepSimulation(FIXED_DT);
     }
-    renderFrame();
+    if (draw) renderFrame();
     ui.update(steps * FIXED_DT, state);
   };
 
@@ -709,6 +820,72 @@ function initGame() {
         dist: round2(target.distanceToPlayer),
       };
     },
+    /** Moves everyone far away except `keep`, so a test meets one creature at a time. */
+    isolate(keep) {
+      let n = 0;
+      for (const c of creatureManager.creatures) {
+        if (c.id === keep) continue;
+        c.x = -118 + (n % 7) * 3;
+        c.z = 118 + Math.floor(n / 7) * 4;
+        c._homeX = c.x;
+        c._homeZ = c.z;
+        c.state = 'PATROL';
+        c.aware = 0;
+        n++;
+      }
+      creatureManager.director.turn('build');
+      creatureManager.director.grace = 0;
+    },
+    /** Puts one creature somewhere, facing the player or not, in a given state. */
+    putCreature(id, x, z, stateName = 'PATROL', facing = true) {
+      const c = creatureManager.creatures.find((q) => q.id === id);
+      Object.assign(c, { x, z, state: stateName, aware: stateName === 'PATROL' ? 0 : 1, attackCooldown: 0, staggerTimer: 0, fleeTimer: 0 });
+      c._homeX = c._goalX = c._knownX = x;
+      c._homeZ = c._goalZ = c._knownZ = z;
+      c._wait = 60;
+      c._time = c._lost = c._nerve = 0;
+      c._yaw = Math.atan2(state.player.x - x, state.player.z - z) + (facing ? 0 : Math.PI);
+      if (stateName !== 'PATROL') {
+        c._knownX = state.player.x;
+        c._knownZ = state.player.z;
+      }
+      return true;
+    },
+    creature(id) {
+      const c = creatureManager.creatures.find((q) => q.id === id);
+      return { x: round2(c.x), z: round2(c.z), state: c.state, aware: round2(c.aware), hp: c.hp, friend: c.friend, dist: round2(Math.hypot(c.x - state.player.x, c.z - state.player.z)) };
+    },
+    /** Is there a free spot to stand within arm's reach of a point? */
+    reachable(x, z) {
+      const at = { x: 0, z: 0 };
+      for (let i = 0; i < 16; i++) {
+        const a = (i / 16) * Math.PI * 2;
+        const gx = x + Math.cos(a) * 1.3;
+        const gz = z + Math.sin(a) * 1.3;
+        at.x = gx;
+        at.z = gz;
+        creatureManager.solid.push(at, CONFIG.PLAYER.RADIUS);
+        if (Math.hypot(at.x - gx, at.z - gz) < 0.05) return true;
+      }
+      return false;
+    },
+    isCollected: (id) => Boolean(world.interactables.find((i) => i.id === id)?.collected),
+    sightline: (x, z) => creatureManager.solid.exposure(x, z, state.player.x, state.player.z),
+    give(kind, n = 1) {
+      state.inventory.items[kind] = n;
+    },
+    /** Stage one scare now; returns whether the place allowed it. */
+    scare(kind) {
+      updatePlayerVectors();
+      scares.update(0.0001, state, playerFwdVec);
+      return scares.begin(kind, state);
+    },
+    autoScares: (on) => scares.setAuto(on),
+    set(path, value) {
+      const keys = path.split('.');
+      const last = keys.pop();
+      keys.reduce((o, k) => o[k], state)[last] = value;
+    },
     forceDamage(amount) {
       const dmg = Math.max(0, Number(amount) || 0);
       state.player.health = Math.max(0, state.player.health - dmg);
@@ -716,9 +893,7 @@ function initGame() {
       eventBus.emit('player:damage', { amount: dmg, source: 'debug' });
       if (state.player.health <= 0 && state.screen === 'playing') {
         state.deathReason = state.deathReason || 'Consumido pelas trevas (teste).';
-        state.screen = 'gameover';
-        safeExitPointerLock();
-        eventBus.emit('game:gameover', { reason: state.deathReason });
+        die();
       }
       ui.update(0, state);
       renderFrame();

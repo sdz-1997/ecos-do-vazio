@@ -1,4 +1,5 @@
 import { mulberry32 } from '../world/noise.js';
+import { POSTERS } from '../world/story.js';
 
 function grainOver(canvas, g, r) {
   const px = g.getImageData(0, 0, canvas.width, canvas.height);
@@ -82,14 +83,72 @@ export function notebookPage(canvas, w, h, seed = 3) {
   grainOver(canvas, g, r);
 }
 
+/** Five people, drawn in the few greys a copier leaves. */
+function portrait(p, face) {
+  const oval = (c, x, y, rx, ry, a0 = 0, a1 = 7) => {
+    p.fillStyle = c;
+    p.beginPath();
+    p.ellipse(x, y, rx, ry, 0, a0, a1);
+    p.fill();
+  };
+  const bar = (c, x, y, w, h) => {
+    p.fillStyle = c;
+    p.fillRect(x, y, w, h);
+  };
+  const thin = face === 'thin';
+  if (face === 'woman') oval('#1c1c1c', 48, 58, 29, 42); // hair down to the shoulders
+  oval('#2d2d2d', 48, 122, thin ? 38 : 47, 38);
+  bar('#7f7f7f', thin ? 41 : 38, 72, thin ? 14 : 20, 18);
+  oval('#9a9a9a', 48, 52, thin ? 16 : face === 'smile' ? 23 : 20, 27);
+  if (face === 'old') {
+    oval('#c9c9c9', 30, 46, 5, 12);
+    oval('#c9c9c9', 66, 46, 5, 12);
+    oval('#8a8a8a', 48, 31, 17, 9, 3.1, 6.3);
+    bar('#4a4a4a', 33, 44, 13, 9);
+    bar('#4a4a4a', 50, 44, 13, 9);
+    bar('#a8a8a8', 35, 46, 9, 5);
+    bar('#a8a8a8', 52, 46, 9, 5);
+    bar('#4a4a4a', 45, 47, 6, 2);
+    bar('#cfcfcf', 38, 63, 20, 5);
+  } else if (face === 'smile') {
+    oval('#3a3a3a', 48, 30, 27, 13, 3.0, 6.4); // cap
+    bar('#3a3a3a', 20, 30, 56, 5);
+  } else {
+    oval('#1c1c1c', 48, 32, thin ? 18 : 22, 15, 3.0, 6.4);
+    if (face === 'woman') oval('#9a9a9a', 48, 46, 16, 12);
+    else {
+      bar('#1c1c1c', thin ? 30 : 27, 30, 5, 18);
+      bar('#1c1c1c', thin ? 61 : 64, 30, 5, 18);
+    }
+  }
+  if (face !== 'old') {
+    bar('#333', 35, 46, 10, 3);
+    bar('#333', 51, 46, 10, 3);
+  }
+  if (thin) {
+    oval('#6a6a6a', 37, 60, 4, 9);
+    oval('#6a6a6a', 59, 60, 4, 9);
+  }
+  bar('#5d5d5d', 46, 50, 4, 10);
+  if (face === 'smile') {
+    // Too wide, too many teeth
+    oval('#141414', 48, 62, 17, 11, 0, 3.15);
+    for (let i = 0; i < 9; i++) bar('#e2e2e2', 34 + i * 3.2, 62, 2.4, 5 - Math.abs(i - 4) * 0.5);
+  } else {
+    bar('#333', 40, 66, 16, 2);
+    if (face === 'man') oval('#5d5d5d', 48, 72, 15, 8, 0, 3.15);
+  }
+}
+
 /** The missing-person sheet, photocopied too many times. Used on the tree and when reading it. */
-export function missingPoster(w = 512) {
+export function missingPoster(w = 512, who = 'dirceu') {
+  const info = POSTERS[who] || POSTERS.dirceu;
   const canvas = document.createElement('canvas');
   const h = Math.round(w * 1.36);
   canvas.width = w;
   canvas.height = h;
   const g = canvas.getContext('2d', { willReadFrequently: true });
-  const r = mulberry32(98);
+  const r = mulberry32(info.seed);
   const u = w / 512;
   g.beginPath();
   g.moveTo(6 * u, 9 * u);
@@ -104,7 +163,7 @@ export function missingPoster(w = 512) {
   g.textAlign = 'center';
   g.fillStyle = '#15120e';
   g.font = `900 ${80 * u}px Impact, Haettenschweiler, 'Arial Narrow Bold', 'Arial Black', sans-serif`;
-  g.fillText('DESAPARECIDO', w / 2, 92 * u, w * 0.86);
+  g.fillText(info.head || 'DESAPARECIDO', w / 2, 92 * u, w * 0.86);
 
   // Photo: a face reduced to dots by the copier
   const [px, py, pw, ph] = [136 * u, 116 * u, 240 * u, 286 * u];
@@ -115,23 +174,7 @@ export function missingPoster(w = 512) {
   p.fillStyle = '#b7b7b7';
   p.fillRect(0, 0, 96, 114);
   p.filter = 'blur(1.2px)';
-  p.fillStyle = '#2d2d2d';
-  p.beginPath(); p.ellipse(48, 122, 47, 38, 0, 0, 7); p.fill();
-  p.fillStyle = '#7f7f7f';
-  p.fillRect(38, 72, 20, 18);
-  p.fillStyle = '#9a9a9a';
-  p.beginPath(); p.ellipse(48, 52, 20, 27, 0, 0, 7); p.fill();
-  p.fillStyle = '#1c1c1c';
-  p.beginPath(); p.ellipse(48, 32, 22, 15, 0, 3.0, 6.4); p.fill();
-  p.fillRect(27, 30, 5, 18);
-  p.fillRect(64, 30, 5, 18);
-  p.fillStyle = '#333';
-  p.fillRect(35, 46, 10, 3);
-  p.fillRect(51, 46, 10, 3);
-  p.fillRect(40, 66, 16, 2);
-  p.fillStyle = '#5d5d5d';
-  p.fillRect(46, 50, 4, 10);
-  p.beginPath(); p.ellipse(48, 72, 15, 8, 0, 0, 3.15); p.fill();
+  portrait(p, info.face);
   const d = p.getImageData(0, 0, 96, 114).data;
   g.fillStyle = '#a99d80';
   g.fillRect(px, py, pw, ph);
@@ -146,7 +189,7 @@ export function missingPoster(w = 512) {
   g.strokeRect(px, py, pw, ph);
   // Somebody took a nail to the eyes
   g.lineCap = 'round';
-  for (let i = 0; i < 46; i++) {
+  for (let i = 0; info.scratched && i < 46; i++) {
     const left = i % 2 ? 0.40 : 0.60;
     const cx = px + pw * (left + (r() - 0.5) * 0.12);
     const cy = py + ph * (0.42 + (r() - 0.5) * 0.05);
@@ -162,9 +205,9 @@ export function missingPoster(w = 512) {
 
   g.fillStyle = '#1a1610';
   g.font = `700 ${31 * u}px 'Courier New', Courier, monospace`;
-  g.fillText('DIRCEU, 41 ANOS', w / 2, 450 * u);
+  g.fillText(info.name, w / 2, 450 * u);
   g.font = `600 ${20.5 * u}px 'Courier New', Courier, monospace`;
-  ['Saiu atrás do cachorro e não', 'voltou. Visto no poste do fim', 'da estrada, dia 3 de agosto.', '', 'Qualquer notícia, falar com Neide.'].forEach((t, i) => g.fillText(t, w / 2, (490 + i * 28) * u, w * 0.9));
+  info.lines.forEach((t, i) => g.fillText(t, w / 2, (490 + i * 28) * u, w * 0.9));
 
   for (let k = 0; k < 7; k++) {
     const x = r() * w;

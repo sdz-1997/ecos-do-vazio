@@ -12,6 +12,12 @@ export const CONFIG = {
   FLASHLIGHT_MAX_BATTERY: 100,
   PULSE_COOLDOWN: 6.0,
   PULSE_SANITY_COST: 7,
+  /** How many things there are to forget, and how many pulses it takes to lose one */
+  MEMORY: 5,
+  PULSES_PER_MEMORY: 4,
+  MUSIC: { SECONDS: 11, REWIND: 24, RADIUS: 15 },
+  FLARE: { SECONDS: 16, RADIUS: 9 },
+  BOTTLE: { SPEED: 13, NOISE: 38 },
   PLAYER: {
     EYE_HEIGHT: 1.72,
     CROUCH_HEIGHT: 1.12,
@@ -66,6 +72,15 @@ export const CONFIG = {
     { id: 'shard_8', name: 'Altar do Purgatório', x: -86, z: -88 },
     { id: 'shard_9', name: 'Fenda do Abismo', x: 94, z: -92 },
   ],
+};
+
+/** Things that go in the pocket. The number keys use them. */
+export const ITEMS = {
+  bandage: { key: 1, name: 'atadura', max: 3, heal: 45 },
+  pills: { key: 2, name: 'calmante', max: 3, calm: 55 },
+  bottle: { key: 3, name: 'garrafa', max: 3 },
+  flare: { key: 4, name: 'sinalizador', max: 3 },
+  music: { key: 5, name: 'caixinha', max: 1 },
 };
 
 /**

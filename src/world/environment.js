@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CONFIG } from '../core/config.js';
+import { CONFIG, ITEMS } from '../core/config.js';
 import { getVoidPhaseForShards } from '../core/state.js';
 import { clamp, lerp, smoothstep, mulberry32, fbm } from './noise.js';
 import { createBaker } from '../render/bake.js';
@@ -11,62 +11,12 @@ import { createSky } from './sky.js';
 import { createForest, createProps, createBushes, createGroundCover, sheetOnTrunk, treeRadius, pieceCount, pieceSize, TREE_KINDS, SAPLING_KINDS } from './vegetation.js';
 import { createLamps } from './lamps.js';
 import { missingPoster } from '../ui/paper.js';
-import { createBatch } from './batch.js';
+import { CABIN_NOTE, NOTES, POSTERS } from './story.js';
+import { createItems } from './items.js';
+import { createBatch, rope as hangRope } from './batch.js';
 import { buildCabin } from './cabin.js';
-import { buildLandmarks } from './landmarks.js';
+import { buildLandmarks, twigDoll } from './landmarks.js';
 import { buildPortal, createRuins } from './portal.js';
-
-// ---------------------------------------------------------------------------
-// Notes. Two people wrote them, and every one says something the player can use.
-// ---------------------------------------------------------------------------
-
-function getLoreEntries() {
-  return {
-    cabin: {
-      title: 'pra quem acordar aqui',
-      body:
-        'Não foi sonho não. Eu também achei.\n' +
-        'Deixei a lanterna e o facão em cima da mesa. O facão aguenta uns cinco golpes, depois tem que passar na pedra.\n' +
-        'Atrás da casa tem um arco. Faltam dez pedaços nele. Eu achei quatro.\n' +
-        'Não fica esperando amanhecer. Não amanhece.\nDirceu',
-    },
-    landmarks: [
-      {
-        landmarkIndex: 1,
-        id: 'note_0',
-        title: 'dia 6 ou 7',
-        body:
-          'Repara nos grilos. Quando eles param é porque tem coisa perto. Toda vez.\n' +
-          'Se parar, apaga a luz e abaixa. Não corre. O do sorriso vem no barulho do pé.\nDirceu',
-      },
-      {
-        landmarkIndex: 3,
-        id: 'note_1',
-        title: '',
-        body:
-          'Peguei o terceiro e o chão abriu. Fica vermelho lá dentro.\n' +
-          'O alto, o das cornetas, hoje falou com a voz do meu irmão. Meu irmão morreu em 98.\n' +
-          'Não responde ele.\nDirceu',
-      },
-      {
-        landmarkIndex: 5,
-        id: 'note_2',
-        title: 'sobre aquela batida',
-        body:
-          'Dá pra ver eles atrás das árvores quando a gente solta. Só que depois eu fico um tempo sem lembrar meu nome.\n' +
-          'Se for usar, usa pouco.\nD.',
-      },
-      {
-        landmarkIndex: 7,
-        id: 'note_3',
-        title: 'Dirceu, se você voltar',
-        body:
-          'Peguei os seus quatro e achei mais três. Se eu não chegar no arco, alguém pega comigo.\n' +
-          'Quando juntar os dez vem tudo de uma vez. Não para pra nada. Corre.\nNeide',
-      },
-    ],
-  };
-}
 
 function parchmentTexture() {
   const c = document.createElement('canvas');
@@ -174,20 +124,61 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
   const landmarkLights = buildLandmarks(batch, fixedColliders);
   const portalFx = buildPortal(batch, worldGroup, fixedColliders);
 
-  // Low stone lecterns for the scattered notes
-  const loreData = getLoreEntries();
-  const noteSpots = loreData.landmarks.map((entry, i) => {
-    const lm = CONFIG.LANDMARKS[entry.landmarkIndex];
-    const ang = 1.9 + i * 1.1;
-    const x = lm.x + Math.cos(ang) * 3.15;
-    const z = lm.z + Math.sin(ang) * 3.15;
+  // Whetstones and batteries keep fixed places around the landmarks; everything else fits in between
+  const ring = (li, a, r) => {
+    const lm = CONFIG.LANDMARKS[li];
+    return { x: lm.x + Math.cos(a) * r, z: lm.z + Math.sin(a) * r };
+  };
+  const whetSpots = [0, 2, 4, 6, 8, 9].map((li, i) => ring(li, 0.55 + i * 0.9, 2.95));
+  const batterySpots = [1, 3, 5, 7, 8, 9].map((li, i) => ring(li, -1.15 + i * 1.05, 3.15));
+  const used = [...whetSpots, ...batterySpots];
+  const free = (lm, r) => {
+    for (let k = 0; k < 40; k++) {
+      const a = used.length * 2.4 + k * 0.37;
+      const x = lm.x + Math.cos(a) * (r + (k % 3) * 0.35);
+      const z = lm.z + Math.sin(a) * (r + (k % 3) * 0.35);
+      if (used.some((u) => Math.hypot(u.x - x, u.z - z) < 1.0)) continue;
+      if (fixedColliders.some((c) => (c.type === 'box' ? x > c.minX - 0.5 && x < c.maxX + 0.5 && z > c.minZ - 0.5 && z < c.maxZ + 0.5 : Math.hypot(c.x - x, c.z - z) < c.r + 0.45))) continue;
+      used.push({ x, z });
+      return { x, z };
+    }
+    return { x: lm.x + r, z: lm.z };
+  };
+
+  // Low stone lecterns, one per landmark, for the notes
+  const noteSpots = CONFIG.LANDMARKS.map((lm, i) => {
+    const { x, z } = free(lm, 3.15);
     const y = getHeightAt(x, z);
-    batch.at(x, y, z, -ang + Math.PI / 2);
+    const yaw = Math.atan2(x - lm.x, z - lm.z);
+    batch.at(x, y, z, yaw);
     batch.add('masonry', tint(roughBox(0.5, 0.82, 0.42, 0.06, 4, i + 700), 0xd9d6cf), 0, 0.36, 0);
     batch.add('masonry', tint(roughBox(0.66, 0.10, 0.56, 0.04, 4, i + 710), 0xe8e2d6), 0, 0.80, 0, 0.28, 0, 0);
     fixedColliders.push({ type: 'cylinder', x, z, r: 0.42 });
-    return { x, y, z, yaw: -ang + Math.PI / 2 };
+    return { x, y, z, yaw };
   });
+
+  // Somebody hangs these along the paths, always at the height of a face
+  {
+    const r = mulberry32(5150);
+    batch.at(0, 0, 0, 0);
+    trailPoints(19).forEach(([x, z], i) => {
+      if (Math.hypot(x, z - 14) < 20 || CONFIG.LANDMARKS.some((lm) => Math.hypot(x - lm.x, z - lm.z) < 9)) return;
+      const y = getHeightAt(x, z);
+      const n = i % 3 === 0 ? 3 : 1;
+      for (let k = 0; k < n; k++) {
+        const px = x * 1.012 + (r() - 0.5) * 1.6;
+        const pz = z * 1.012 + (r() - 0.5) * 1.6;
+        const h = 1.75 + r() * 0.9;
+        hangRope(batch, [px, y + 8.5, pz], [px, y + h, pz], 0.006);
+        if ((i + k) % 4 === 3) {
+          // A shoe, by the lace
+          batch.add('cloth', tint(roughBox(0.075, 0.055, 0.21, 0.02, 4, i + k), 0x3a2c22), px, y + h - 0.10, pz, 1.1, r() * 6, 0);
+          batch.add('cloth', tint(roughBox(0.070, 0.075, 0.085, 0.02, 3, i + k + 3), 0x32261e), px, y + h - 0.02, pz, 1.1, r() * 6, 0);
+        } else twigDoll(batch, px, y + h - 0.24, pz, 0.42 + r() * 0.22, r);
+      }
+    });
+  }
+
   // Torches somebody keeps lighting along the paths
   const torches = [[-2.5, 24.5], [2.7, 17.6], [-2.4, 0.5], [2.3, -9.5]];
   for (const [x, z] of trailPoints(23)) {
@@ -388,43 +379,62 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
   page.computeVertexNormals();
   const noteInst = new THREE.InstancedMesh(page, new THREE.MeshStandardMaterial({ map: parchmentTexture(), roughness: 0.92, side: THREE.DoubleSide, emissive: 0x2a2010, emissiveIntensity: 0.25 }), 1 + noteSpots.length);
   noteInst.frustumCulled = false;
-  const addNote = (id, i, label, title, body, x, y, z, yaw, tilt) => {
+  const addNote = (id, i, label, { title, body, aside }, x, y, z, yaw, tilt) => {
     tmpQuat.setFromEuler(new THREE.Euler(tilt, yaw, 0, 'YXZ'));
     noteInst.setMatrixAt(i, tmpMat4.compose(tmpVec.set(x, y, z), tmpQuat, tmpScale));
-    interactables.push({ id, type: 'lore', label, instanceIndex: i, x, y, z, collected: false, mesh: new THREE.Object3D(), loreTitle: title, loreBody: body });
+    interactables.push({ id, type: 'lore', label, instanceIndex: i, x, y, z, collected: false, mesh: new THREE.Object3D(), loreTitle: title, loreBody: body, aside });
   };
-  addNote('note_cabin', 0, 'Ler o bilhete', loreData.cabin.title, loreData.cabin.body, cabinX + 0.78, 0.885, cabinZ + cabin.tableZ + 0.12, 0.22, 0);
+  addNote('note_cabin', 0, 'Ler o bilhete', CABIN_NOTE, cabinX + 0.78, 0.885, cabinZ + cabin.tableZ + 0.12, 0.22, 0);
   noteSpots.forEach((n, i) => {
-    const e = loreData.landmarks[i];
-    addNote(e.id, i + 1, 'Ler o papel', e.title, e.body, n.x, n.y + 0.875, n.z, n.yaw, 0.28);
+    addNote(`note_${i}`, i + 1, 'Ler o papel', NOTES[i], n.x, n.y + 0.875, n.z, n.yaw, 0.28);
   });
   worldGroup.add(noteInst);
 
-  // The sheet nailed to the first big tree, turned to whoever comes up from the lamp post
-  {
-    const yaw = Math.atan2(0.4 - posterTree.x, 28 - posterTree.z);
-    const sheet = sheetOnTrunk(posterTree, yaw, 1.72, 0.44, 0.60);
-    const map = new THREE.CanvasTexture(missingPoster(512));
+  // Sheets nailed to the trees: the first one faces whoever comes up from the lamp post
+  const nail = (who, tree, yaw, id) => {
+    const sheet = sheetOnTrunk(tree, yaw, 1.72, 0.44, 0.60);
+    const map = new THREE.CanvasTexture(missingPoster(512, who));
     map.colorSpace = THREE.SRGBColorSpace;
     map.anisotropy = 8;
     const paper = new THREE.Mesh(sheet, new THREE.MeshStandardMaterial({ map, color: 0x9c958a, roughness: 0.94, alphaTest: 0.5, side: THREE.DoubleSide }));
-    const y = getHeightAt(posterTree.x, posterTree.z) + 1.62;
-    const R = posterTree.colR;
     paper.receiveShadow = true;
     worldGroup.add(paper);
     interactables.push({
-      id: 'poster', type: 'lore', label: 'Ler o cartaz', x: posterTree.x + Math.sin(yaw) * R, y, z: posterTree.z + Math.cos(yaw) * R, collected: false, mesh: paper,
-      loreTitle: 'Desaparecido', loreBody: 'Dirceu, 41 anos. Visto no poste do fim da estrada, dia 3 de agosto.', poster: true, aside: 'É o poste onde eu acordei. Alguém riscou os olhos dele.',
+      id, type: 'lore', label: 'Ler o cartaz', x: tree.x + Math.sin(yaw) * tree.colR, y: getHeightAt(tree.x, tree.z) + 1.62, z: tree.z + Math.cos(yaw) * tree.colR, collected: false, mesh: paper,
+      loreTitle: POSTERS[who].title, loreBody: `${POSTERS[who].name}. ${POSTERS[who].lines.join(' ')}`, poster: who, aside: POSTERS[who].aside,
     });
+  };
+  nail('dirceu', posterTree, Math.atan2(0.4 - posterTree.x, 28 - posterTree.z), 'poster');
+  for (const [who, tx, tz] of [['adilson', 21, 16], ['neide', -13, -42], ['jonas', -33, -4], ['valdir', 40, -8]]) {
+    let tree = null;
+    let best = 1e9;
+    for (const t of treeData) {
+      const td = trailDistance(t.x, t.z);
+      if (t.colR < 0.17 || td > 4.6 || t === posterTree) continue;
+      const d = Math.hypot(t.x - tx, t.z - tz) + td * 1.5;
+      if (d < best) {
+        best = d;
+        tree = t;
+      }
+    }
+    // Turned towards the path
+    let yaw = 0;
+    let near = 1e9;
+    for (let a = 0; a < 6.28; a += 0.2) {
+      const d = trailDistance(tree.x + Math.sin(a) * 2.5, tree.z + Math.cos(a) * 2.5);
+      if (d < near) {
+        near = d;
+        yaw = a;
+      }
+    }
+    nail(who, tree, yaw, `poster_${who}`);
   }
 
   // Whetstones and batteries rest on the ground; a faint glint marks them
-  const whetLandmarks = [0, 2, 4, 6, 8, 9];
-  const batLandmarks = [1, 3, 5, 7, 8, 9];
   const whetInst = new THREE.InstancedMesh(
     parts([tint(roughBox(0.26, 0.06, 0.085, 0.008, 3, 2), 0x8f9a94), tint(place(roughBox(0.30, 0.022, 0.11, 0.004, 2, 4), 0, -0.036, 0), 0x5a4230)]),
     new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, emissive: 0x24382f, emissiveIntensity: 0.5 }),
-    1 + whetLandmarks.length
+    1 + whetSpots.length
   );
   const batteryInst = new THREE.InstancedMesh(
     parts([
@@ -436,7 +446,7 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
       tint(place(new THREE.CylinderGeometry(0.012, 0.012, 0.012, 12), 0.075, 0.070, 0.02), 0xcfd3d6),
     ]),
     metal({ emissive: 0x3a2208, emissiveIntensity: 0.5 }),
-    1 + batLandmarks.length
+    1 + batterySpots.length
   );
   whetInst.frustumCulled = batteryInst.frustumCulled = false;
   const addPickup = (mesh, list, rec) => {
@@ -450,21 +460,14 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
   const BAT = 'Pegar a pilha';
   addPickup(whetInst, whetRecords, { id: 'whetstone_cabin', type: 'whetstone', label: WHET, instanceIndex: 0, x: cabinX + cabin.benchX - 0.12, y: 0.89, z: cabinZ + cabin.benchZ - 0.36, rotY: 0.5 });
   addPickup(batteryInst, batteryRecords, { id: 'battery_cabin', type: 'battery', label: BAT, instanceIndex: 0, x: cabinX + cabin.benchX - 0.14, y: 0.908, z: cabinZ + cabin.benchZ + 0.38, rotY: 0 });
-  whetLandmarks.forEach((li, i) => {
-    const lm = CONFIG.LANDMARKS[li];
-    const a = 0.55 + i * 0.9;
-    const x = lm.x + Math.cos(a) * 2.95;
-    const z = lm.z + Math.sin(a) * 2.95;
+  whetSpots.forEach(({ x, z }, i) => {
     addPickup(whetInst, whetRecords, { id: `whetstone_${i}`, type: 'whetstone', label: WHET, instanceIndex: i + 1, x, y: getHeightAt(x, z) + 0.10, z, rotY: i * 0.5 });
   });
-  batLandmarks.forEach((li, i) => {
-    const lm = CONFIG.LANDMARKS[li];
-    const a = -1.15 + i * 1.05;
-    const x = lm.x + Math.cos(a) * 3.15;
-    const z = lm.z + Math.sin(a) * 3.15;
+  batterySpots.forEach(({ x, z }, i) => {
     addPickup(batteryInst, batteryRecords, { id: `battery_${i}`, type: 'battery', label: BAT, instanceIndex: i + 1, x, y: getHeightAt(x, z) + 0.10, z, rotY: i * 0.7 });
   });
   worldGroup.add(whetInst, batteryInst);
+  const items = createItems(worldGroup, { interactables, free, cabin: { x: cabinX + cabin.benchX - 0.16, y: 0.862, z: cabinZ + cabin.benchZ } });
 
   // Pieces of the arch: a broken block, tied up and hung from the dark where somebody could find it
   const HANG = 7;
@@ -507,7 +510,7 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
   function rebuildColliders(trees, undergrowth) {
     colliders.length = 0;
     colliders.push(...fixedColliders);
-    for (let i = 0; i < trees; i++) colliders.push({ type: 'cylinder', x: treeData[i].x, z: treeData[i].z, r: treeData[i].colR });
+    for (let i = 0; i < trees; i++) colliders.push({ type: 'cylinder', x: treeData[i].x, z: treeData[i].z, r: treeData[i].colR, tree: true });
     for (let i = 0; i < saplingData.length * undergrowth; i++) colliders.push({ type: 'cylinder', x: saplingData[i].x, z: saplingData[i].z, r: 0.10 });
     for (const t of rockData) if (t.colR > 0.3) colliders.push({ type: 'cylinder', x: t.x, z: t.z, r: t.colR * 0.9 });
   }
@@ -560,6 +563,16 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
 
     if (item.collected) {
       return { ok: false, message: '', tone: 'muted', kind: item.type };
+    }
+
+    if (item.type === 'pocket') {
+      const spec = ITEMS[item.kind];
+      const held = state.inventory.items;
+      if (held[item.kind] >= spec.max) return { ok: false, full: true, message: '', tone: 'muted', kind: item.kind };
+      held[item.kind]++;
+      items.take(item);
+      eventBus?.emit?.('item:pickup', { id: item.id, type: 'pocket', kind: item.kind, label: item.label });
+      return { ok: true, message: '', tone: 'info', kind: item.kind };
     }
 
     if (item.type === 'flashlight') {
@@ -747,6 +760,8 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
   }
 
   function reset() {
+    items.reset();
+    for (const e of lamps.emitters) if (e.flame) lamps.setLit(e, true);
     for (const it of interactables) {
       it.collected = false;
       if (it.mesh) it.mesh.visible = true;
@@ -784,10 +799,14 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
 
     atmo.uTime.value = t;
     atmo.uCorruption.value = c;
-    atmo.uWind.value = 1 + hell * 1.2;
+    atmo.uWind.value = 1 + hell * 1.2 + (state?.mood?.gust || 0) * 2.6;
 
     scene.fog.color.copy(PHASE.fog[0]).lerp(PHASE.fog[1], purg).lerp(PHASE.fog[2], hell).lerp(PHASE.fog[3], end);
-    scene.fog.density = FOG_BASE * (1 + purg * 0.12 + hell * 0.10);
+    // Fear closes the forest in: thicker air, lower flames
+    const mood = state?.mood;
+    const unease = state?.screen === 'playing' && mood ? mood.dread : 0;
+    const gust = mood ? mood.gust : 0;
+    scene.fog.density = FOG_BASE * (1 + purg * 0.12 + hell * 0.10 + unease * 0.24);
     moonLight.color.copy(PHASE.moon[0]).lerp(PHASE.moon[1], purg).lerp(PHASE.moon[2], hell);
     moonLight.intensity = MOON_POWER * (1 - purg * 0.12);
     hemiLight.color.copy(PHASE.sky[0]).lerp(PHASE.sky[1], smoothstep(0.28, 0.9, c));
@@ -799,7 +818,7 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
       props.update(playerPos.x, playerPos.z);
       bushes.update(playerPos.x, playerPos.z);
     }
-    lamps.update(safeDt, t, playerPos);
+    lamps.update(safeDt, t, playerPos, unease, gust);
 
     for (let i = 0; i < shardRecords.length; i++) {
       const s = shardRecords[i];
@@ -838,7 +857,10 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
     update,
     lights: { moon: moonLight, pool: lamps.lights },
     emitters: lamps.emitters,
-    poster: POSTER,
+    items,
+    lamps,
+    isLit: lamps.isLit,
+    window: { x: cabinX, y: 1.78, z: cabinZ - 3 },
     /** Lets the flashlight reuse the static shadow proxy and never draw twice. */
     registerSpotShadow: wrapShadow,
     /** Call right after rendering so the proxy never reaches the colour pass. */

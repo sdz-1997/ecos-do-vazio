@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CONFIG } from '../core/config.js';
+import { CONFIG, ITEMS } from '../core/config.js';
 import { createViewmodel } from './viewmodel.js';
 
 const PITCH_LIMIT = 1.38;
@@ -7,10 +7,11 @@ const MOUSE_SENS = 0.0022;
 const DRAG_SENS = 0.0038;
 const KEY_YAW_SPEED = 1.95;
 const KEY_PITCH_SPEED = 1.4;
-const BATTERY_DRAIN_PER_SEC = 1.1;
+const BATTERY_DRAIN_PER_SEC = 0.42;
 const SPRINT_ALERT_INTERVAL = 0.45;
 const PORTAL_VICTORY_DIST = 3.0;
 const JUMP_BUFFER_TIME = 0.12;
+const POCKET = Object.keys(ITEMS);
 
 function isTypingTarget(el) {
   if (!el) return false;
@@ -57,6 +58,9 @@ export function createPlayerController(camera, scene, domElement, eventBus) {
   let queuedToggleLight = false;
   let queuedAttack = false;
   let queuedPulse = false;
+  let queuedItem = null;
+  /** A blow from behind turns the head towards it for a moment. */
+  const pull = { yaw: 0, left: 0 };
   let jumpBufferTimer = 0;
 
   let pointerLocked = false;
@@ -203,6 +207,8 @@ export function createPlayerController(camera, scene, domElement, eventBus) {
       queuedToggleLight = true;
     } else if (code === 'KeyQ') {
       queuedPulse = true;
+    } else if (/^(Digit|Numpad)[1-5]$/.test(code)) {
+      queuedItem = POCKET[Number(code.slice(-1)) - 1];
     } else if (code === 'Space') {
       jumpBufferTimer = JUMP_BUFFER_TIME;
     } else if (
@@ -318,68 +324,16 @@ export function createPlayerController(camera, scene, domElement, eventBus) {
     domElement.addEventListener('contextmenu', onContextMenu);
   }
 
-  function resolveCollisions(px, pz, colliders) {
-    const r = CONFIG.PLAYER.RADIUS;
+  function resolveCollisions(px, pz, solid) {
     const limit = CONFIG.WORLD_HALF - 2;
-    let x = THREE.MathUtils.clamp(px, -limit, limit);
-    let z = THREE.MathUtils.clamp(pz, -limit, limit);
-
-    if (Array.isArray(colliders)) {
-      const passes = 2;
-      for (let pass = 0; pass < passes; pass++) {
-        for (let i = 0; i < colliders.length; i++) {
-          const col = colliders[i];
-          if (!col) continue;
-
-          if (col.type === 'cylinder') {
-            const dx = x - col.x;
-            const dz = z - col.z;
-            const minDist = r + (col.r || 0);
-            const distSq = dx * dx + dz * dz;
-            if (distSq < minDist * minDist) {
-              if (distSq > 1e-8) {
-                const dist = Math.sqrt(distSq);
-                const push = (minDist - dist) / dist;
-                x += dx * push;
-                z += dz * push;
-              } else {
-                x += minDist;
-              }
-            }
-          } else if (col.type === 'box') {
-            const cx = THREE.MathUtils.clamp(x, col.minX, col.maxX);
-            const cz = THREE.MathUtils.clamp(z, col.minZ, col.maxZ);
-            const dx = x - cx;
-            const dz = z - cz;
-            const distSq = dx * dx + dz * dz;
-            if (distSq < r * r) {
-              if (distSq > 1e-8) {
-                const dist = Math.sqrt(distSq);
-                const push = (r - dist) / dist;
-                x += dx * push;
-                z += dz * push;
-              } else {
-                // Inside AABB: push out along shallowest axis
-                const leftPen = x - col.minX;
-                const rightPen = col.maxX - x;
-                const backPen = z - col.minZ;
-                const frontPen = col.maxZ - z;
-                const minPen = Math.min(leftPen, rightPen, backPen, frontPen);
-                if (minPen === leftPen) x = col.minX - r;
-                else if (minPen === rightPen) x = col.maxX + r;
-                else if (minPen === backPen) z = col.minZ - r;
-                else z = col.maxZ + r;
-              }
-            }
-          }
-        }
-        x = THREE.MathUtils.clamp(x, -limit, limit);
-        z = THREE.MathUtils.clamp(z, -limit, limit);
-      }
-    }
-
-    posObj.x = x;
-    posObj.z = z;
+    posObj.x = THREE.MathUtils.clamp(px, -limit, limit);
+    posObj.z = THREE.MathUtils.clamp(pz, -limit, limit);
+    if (!solid) return;
+    // Twice, so sliding off one trunk never ends inside the next
+    solid.push(posObj, CONFIG.PLAYER.RADIUS);
+    solid.push(posObj, CONFIG.PLAYER.RADIUS);
+    posObj.x = THREE.MathUtils.clamp(posObj.x, -limit, limit);
+    posObj.z = THREE.MathUtils.clamp(posObj.z, -limit, limit);
   }
 
   function findBestInteractable(state, world) {
@@ -497,6 +451,11 @@ export function createPlayerController(camera, scene, domElement, eventBus) {
     combat.pulseCooldown = CONFIG.PULSE_COOLDOWN;
     combat.pulseActiveTimer = 3.5;
     p.sanity = Math.max(5, p.sanity - CONFIG.PULSE_SANITY_COST);
+    const prog = state.progression;
+    if (++prog.pulsesUsed % CONFIG.PULSES_PER_MEMORY === 0 && prog.memory > 1) {
+      prog.memory--;
+      emit('memory:lost', { left: prog.memory, cause: 'pulse' });
+    }
 
     posObj.x = p.x;
     posObj.y = p.y - 0.25;
@@ -552,6 +511,7 @@ export function createPlayerController(camera, scene, domElement, eventBus) {
       if (canSpy) eventBus.off('item:pickup', onPickupSpy);
     }
 
+    if (res?.full) emit('item:use', { item: res.kind, ok: false, full: true });
     if (res && res.ok) {
       if (best.type === 'lore') {
         if (!state.progression.activeLore && best.loreTitle) {
@@ -639,15 +599,6 @@ export function createPlayerController(camera, scene, domElement, eventBus) {
       return;
     }
 
-    // Death check (damage is applied by creatureManager)
-    if (p.health <= 0) {
-      p.health = 0;
-      state.screen = 'gameover';
-      safeExitPointerLock();
-      emit('game:gameover', { reason: state.deathReason });
-      return;
-    }
-
     // Decay transient camera kick and damage vignette
     pitchKick = Math.max(0, pitchKick - safeDt * 0.24);
     p.damageFlash = Math.max(0, p.damageFlash - safeDt * 1.85);
@@ -708,6 +659,11 @@ export function createPlayerController(camera, scene, domElement, eventBus) {
     ext.yawDelta = 0;
     ext.pitchDelta = 0;
 
+    if (pull.left > 0) {
+      pull.left -= safeDt;
+      const d = pull.yaw - yaw;
+      yawDelta += (d - Math.PI * 2 * Math.round(d / (Math.PI * 2))) * Math.min(1, safeDt * 9);
+    }
     if (keys.has('ArrowLeft')) yawDelta += KEY_YAW_SPEED * safeDt;
     if (keys.has('ArrowRight')) yawDelta -= KEY_YAW_SPEED * safeDt;
     if (keys.has('ArrowUp')) pitchDelta += KEY_PITCH_SPEED * safeDt;
@@ -795,7 +751,7 @@ export function createPlayerController(camera, scene, domElement, eventBus) {
     const nextX = p.x + p.vx * safeDt;
     const nextZ = p.z + p.vz * safeDt;
 
-    resolveCollisions(nextX, nextZ, world ? world.colliders : null);
+    resolveCollisions(nextX, nextZ, creatureManager?.solid);
     p.x = posObj.x;
     p.z = posObj.z;
 
@@ -934,6 +890,11 @@ export function createPlayerController(camera, scene, domElement, eventBus) {
       performPulse(state, world, creatureManager);
     }
 
+    if (queuedItem) {
+      inv.using = queuedItem;
+      queuedItem = null;
+    }
+
     // Update contextual prompt every tick
     const promptTarget = findBestInteractable(state, world);
     state.progression.activePrompt = promptTarget
@@ -1036,9 +997,24 @@ export function createPlayerController(camera, scene, domElement, eventBus) {
     if (overrides.pulse) ext.pulse = true;
   }
 
+  /** Hides hands and beam while something else holds the camera. */
+  function setTaken(on) {
+    viewmodel.root.visible = !on;
+    if (on) viewmodel.flashlightSpot.intensity = 0;
+  }
+
+  const offDamage = eventBus?.on?.('player:damage', (d) => {
+    if (d?.inView !== false || !lastStateRef) return;
+    const q = lastStateRef.player;
+    pull.yaw = Math.atan2(q.x - d.x, q.z - d.z);
+    pull.left = 0.32;
+  });
+
   function reset(state) {
     keys.clear();
     clearInputQueues();
+    pull.left = 0;
+    queuedItem = null;
     setExternalInput({ clear: true });
     dragging = false;
     dragButton = -1;
@@ -1086,6 +1062,7 @@ export function createPlayerController(camera, scene, domElement, eventBus) {
   }
 
   function dispose() {
+    offDamage?.();
     safeExitPointerLock();
     document.removeEventListener('pointerlockchange', onPointerLockChange);
     document.removeEventListener('pointerlockerror', onPointerLockError);
@@ -1108,6 +1085,7 @@ export function createPlayerController(camera, scene, domElement, eventBus) {
     update,
     setPosition,
     setExternalInput,
+    setTaken,
     reset,
     dispose,
   };

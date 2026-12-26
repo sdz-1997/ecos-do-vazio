@@ -1,4 +1,4 @@
-import { CONFIG, VOID_PHASES } from './config.js';
+import { CONFIG, ITEMS, VOID_PHASES } from './config.js';
 
 export const EVENT_NAMES = [
   'game:start',
@@ -21,6 +21,21 @@ export const EVENT_NAMES = [
   'portal:opened',
   'lore:open',
   'lore:close',
+  'item:use', // { item, ok }
+  'item:break', // a thrown bottle landed: { x, z, fooled }
+  'flare:lit',
+  'music:start',
+  'music:stop',
+  'memory:lost', // { left, cause }
+  'game:wake', // back at the lamp post, keeping what was found
+  'creature:spotted',
+  'creature:flinch',
+  'creature:blink',
+  'creature:remember', // { id, who }
+  'creature:held',
+  'siren:call',
+  'cabin:knock',
+  'scare', // { kind, x, z } something staged by fx/scares.js
 ];
 
 /**
@@ -95,6 +110,8 @@ export function createGameState(quality = 'high') {
     screen: 'title',
     quality: resolvedQuality,
     muted: false,
+    /** false keeps the scares that jump at the camera out of the run */
+    scares: true,
     elapsed: 0,
     fps: 60,
     drawCalls: 0,
@@ -127,8 +144,15 @@ export function createGameState(quality = 'high') {
       damageFlash: 0,
       staticIntensity: 0,
       heartbeatRate: 62,
+      /** id of the creature that landed the last blow */
+      killer: null,
     },
+    /** How the night feels right now, 0..1. Written by the director, read by light, fog and sound. */
+    mood: { dread: 0, hunt: 0, gust: 0, iris: 1, caught: 0 },
     inventory: {
+      items: Object.fromEntries(Object.keys(ITEMS).map((k) => [k, 0])),
+      musicCooldown: 0,
+      musicLeft: 0,
       hasFlashlight: false,
       flashlightOn: false,
       battery: CONFIG.FLASHLIGHT_MAX_BATTERY,
@@ -155,6 +179,14 @@ export function createGameState(quality = 'high') {
       portalOpen: false,
       activePrompt: null,
       activeLore: null,
+      /** Things the player still remembers. Dying and the pulse take them one by one. */
+      memory: CONFIG.MEMORY,
+      pulsesUsed: 0,
+      deaths: 0,
+      /** Who has been reached with the music box: 'pai', 'mae' */
+      remembered: [],
+      /** What the objective line shows for a moment when the mind slips */
+      slip: '',
     },
   };
 }

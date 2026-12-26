@@ -400,7 +400,7 @@ export function createViewmodel(camera) {
     const activeSpot = beamFactor > 0.006;
 
     flashlightSpot.shadow.autoUpdate = activeSpot;
-    flashlightSpot.intensity = activeSpot ? beamFactor * 33 : 0;
+    flashlightSpot.intensity = activeSpot ? beamFactor * 33 * (state?.mood?.iris ?? 1) : 0;
     beam.value = beamFactor;
     // Light bouncing back from the beam keeps the hands readable in pitch dark
     for (const u of lit) u.uFill.value.setRGB(0.045 + 0.30 * beamFactor, 0.040 + 0.24 * beamFactor, 0.040 + 0.17 * beamFactor);

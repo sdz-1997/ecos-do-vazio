@@ -1,8 +1,8 @@
 /**
  * Verificação E2E do jogo em Chromium headless.
  *
- *   npm test                 roda todos os cenários em paralelo
- *   npm test -- casebre      roda só um (casebre | combate | portal)
+ *   npm test                 roda todos os cenários, três de cada vez
+ *   npm test -- casebre      roda só um (casebre | combate | portal | caca | bolso | sustos)
  *
  * Requer o pacote `playwright` (local ou global). As capturas vão para tests/output/.
  * A renderização por software é lenta, então as texturas são geradas em 1/4 do
@@ -65,6 +65,8 @@ async function openGame(browser, url, tag) {
       return s;
     },
     advance: (ms) => page.evaluate((t) => window.advanceTime(t), ms),
+    /** Simulates without drawing: a minute of game in a fraction of a second. */
+    run: (ms) => page.evaluate((t) => window.advanceTime(t, false), ms),
     debug: (fn, ...args) => page.evaluate(([f, a]) => window.__VOID_DEBUG__[f](...a), [fn, args]),
     async press(key, after = 100) {
       await page.keyboard.down(key);
@@ -86,6 +88,8 @@ async function openGame(browser, url, tag) {
     },
     async start() {
       await page.click('#start-game-btn');
+      await page.keyboard.press('Escape'); // skips the first words
+      await g.debug('autoScares', false); // staged on purpose, one at a time, in their own scenario
       await g.advance(100);
     },
     async shot(name) {
@@ -200,6 +204,249 @@ const SCENARIOS = {
     await g.shot('05-pausa');
     await g.page.click('#resume-btn');
     check('Continuar volta ao jogo', (await g.state()).screen === 'playing');
+  },
+
+  /** What each creature perceives, and what gets rid of it. One at a time, in the open west of the trail. */
+  async caca(g) {
+    await g.start();
+    await g.debug('collectShard', 'flashlight', false);
+    await g.debug('collectShard', 'machete', false);
+    const light = (on) => g.debug('set', 'inventory.flashlightOn', on);
+    const meet = async (id, dz, state, facing = true, yaw = 0) => {
+      await g.debug('isolate', id);
+      await g.debug('setExternalInput', { clear: true });
+      await g.debug('set', 'player.health', 100);
+      await g.debug('teleportPlayer', -26, 34, yaw, 0.02);
+      await g.debug('putCreature', id, -26, 34 + dz, state, facing);
+    };
+    const c = (id) => g.debug('creature', id);
+    let a;
+
+    await light(true);
+    await meet('slender_0', -10, 'CHASE');
+    await g.run(1500);
+    const held = await c('slender_0');
+    await g.debug('teleportPlayer', -26, 34, Math.PI, 0.02);
+    await g.run(1500);
+    a = await c('slender_0');
+    check('O Esguio trava enquanto é olhado e anda quando não é', held.dist > 9.8 && a.dist < 6, `${held.dist} m, depois ${a.dist} m`);
+
+    await light(true);
+    await meet('eyeless_0', -6, 'PATROL');
+    await g.run(5000);
+    const still = await c('eyeless_0');
+    await g.debug('setExternalInput', { forward: -1, sprint: true });
+    await g.run(2500);
+    a = await c('eyeless_0');
+    check('O sem olhos não nota quem fica parado, mesmo com luz, e ouve quem corre', still.aware === 0 && a.aware > 0.9, `${still.aware}, depois ${a.aware}`);
+
+    await meet('rake_0', -16, 'PATROL');
+    await g.run(4000);
+    const lit = await c('rake_0');
+    await light(false);
+    await meet('rake_0', -16, 'PATROL');
+    await g.debug('setExternalInput', { crouch: true });
+    await g.run(4000);
+    a = await c('rake_0');
+    check('Lanterna acesa entrega, agachar no escuro esconde', lit.aware > 0.9 && a.aware < 0.2, `${lit.aware} contra ${a.aware}`);
+
+    // A trunk between the two is as good as darkness
+    await light(true);
+    const wall = await g.page.evaluate(() => {
+      const D = window.__VOID_DEBUG__;
+      for (let i = 0; i < 400; i++) {
+        const x = -60 + (i % 20) * 3;
+        const z = 24 + Math.floor(i / 20) * 2;
+        D.teleportPlayer(x, z, 0, 0);
+        if (D.sightline(x, z - 9) === 0) return { x, z };
+      }
+      return null;
+    });
+    await meet('rake_0', -16, 'PATROL');
+    if (wall) {
+      await g.debug('teleportPlayer', wall.x, wall.z, 0, 0);
+      await g.debug('putCreature', 'rake_0', wall.x, wall.z - 9, 'PATROL');
+      await g.run(700);
+    }
+    a = await c('rake_0');
+    check('Tronco no meio tapa a visão', wall && a.aware < 0.5, `${a.aware}`);
+
+    await light(false);
+    await meet('smile_0', -22, 'PATROL', false);
+    await g.debug('give', 'bottle', 1);
+    await g.press('Digit3', 0);
+    await g.run(2500);
+    a = await c('smile_0');
+    check('Garrafa quebrada atrai quem está perto', a.state === 'INVESTIGATE' && (await g.state()).inventory.items.bottle === 0, a.state);
+
+    await meet('rake_0', -18, 'PATROL');
+    await g.debug('give', 'flare', 1);
+    await g.press('Digit4', 0);
+    await g.run(1200);
+    await g.debug('putCreature', 'rake_0', -26, 16, 'CHASE');
+    await g.run(4000);
+    a = await c('rake_0');
+    check('Sinalizador segura quem caça', a.dist > 9 && (await g.state()).player.health === 100, `${a.dist} m`);
+
+    await g.run(14000);
+    await meet('rake_0', -16, 'PATROL');
+    await g.debug('teleportPlayer', 0, 9, Math.PI, 0);
+    await g.debug('putCreature', 'rake_0', 0, 18, 'CHASE');
+    await g.run(12000);
+    check('Dentro do casebre ninguém entra', (await g.state()).player.health === 100);
+
+    // Behind the broken tower, with a wall between: they have to walk round it
+    await meet('smile_0', -16, 'PATROL');
+    await g.debug('teleportPlayer', -92, 51, 0, 0);
+    await g.debug('putCreature', 'smile_0', -92, 62, 'CHASE');
+    await g.run(9000);
+    check('Quem caça dá a volta em parede', (await g.state()).player.health < 100);
+    await g.state('caça');
+  },
+
+  /** Pockets, memory, waking up again, the tune and the three endings. */
+  async bolso(g) {
+    await g.page.click('#start-game-btn');
+    await g.advance(100);
+    check('A abertura conta por que você veio, sobre o jogo já rodando', (await g.state()).screen === 'playing' && (await g.page.isVisible('#skip-intro-btn')) && (await g.page.innerText('[data-role="intro-line"]')).length > 20);
+    await g.page.keyboard.press('Escape');
+    check('Esc pula a abertura sem pausar', (await g.state()).screen === 'playing' && !(await g.page.isVisible('#skip-intro-btn')));
+    await g.debug('autoScares', false);
+    await g.debug('isolate', 'none');
+
+    const { interactables } = await g.debug('getWorldInfo');
+    const count = (t) => interactables.filter((i) => i.type === t).length;
+    check('Onze bilhetes, cinco cartazes e itens espalhados', count('lore') === 16 && count('pocket') >= 15, `${count('lore')} papéis, ${count('pocket')} itens`);
+    const inTheWay = await g.page.evaluate((list) => {
+      const D = window.__VOID_DEBUG__;
+      return list.filter((i) => i.type !== 'lore' && !D.reachable(i.x, i.z)).map((i) => i.id);
+    }, interactables);
+    check('Todo item pode ser alcançado', inTheWay.length === 0, inTheWay.join(', '));
+
+    const box = interactables.find((i) => i.id === 'music_box');
+    const r = await pickUp(g, box);
+    check('Pegar a caixinha de música', r.s.inventory.items.music === 1, r.prompt);
+    await g.shot('13-bolso');
+
+    await g.debug('teleportPlayer', -26, 34, 0, 0.02);
+    await g.debug('give', 'bandage', 1);
+    await g.debug('give', 'pills', 1);
+    await g.press('Digit1', 0);
+    let s = await g.state();
+    check('Atadura não é gasta sem ferimento', s.inventory.items.bandage === 1);
+    await g.debug('set', 'player.health', 40);
+    await g.debug('set', 'player.sanity', 30);
+    await g.press('Digit1', 0);
+    await g.press('Digit2', 0);
+    s = await g.state();
+    check('Atadura cura e calmante devolve a lucidez', s.player.health >= 80 && s.player.sanity >= 80 && s.inventory.items.bandage === 0 && s.inventory.items.pills === 0, `${s.player.health}, ${s.player.sanity}`);
+
+    for (const [id, who] of [['eyeless_0', 'pai'], ['eyeless_1', 'mae']]) {
+      await g.debug('teleportPlayer', -26, 34, 0, 0.02);
+      await g.debug('putCreature', id, -26, 27, 'CHASE');
+      await g.debug('set', 'inventory.musicCooldown', 0);
+      await g.debug('set', 'inventory.musicLeft', 0);
+      await g.press('Digit5', 0);
+      await g.run(9000);
+      const c = await g.debug('creature', id);
+      check(`A música faz lembrar (${who})`, c.friend && (await g.state()).progression.remembered.includes(who), c.state);
+    }
+
+    await g.debug('collectShard', 'shard_0', false);
+    await g.debug('collectShard', 'shard_1', false);
+    await g.debug('forceDamage', 999);
+    s = await g.state();
+    check('Morrer custa uma lembrança', s.screen === 'gameover' && s.progression.memory === 4 && (await g.page.isVisible('#wake-btn')));
+    await g.page.click('#wake-btn');
+    await g.advance(100);
+    s = await g.state();
+    check('Acordar no poste mantém pedaços, caixinha e quem lembrou', s.screen === 'playing' && s.player.health === 100 && s.progression.shardsCollected === 2 && s.inventory.items.music === 1 && s.progression.remembered.length === 2 && Math.abs(s.player.z - 32) < 1);
+    await g.debug('set', 'progression.memory', 1);
+    await g.debug('forceDamage', 999);
+    await g.advance(50);
+    check('Sem lembrança nenhuma, não acorda mais', (await g.state()).progression.memory === 0 && !(await g.page.isVisible('#wake-btn')) && (await g.page.innerText('#ui-root')).toUpperCase().includes('VOCÊ FICOU'));
+    await g.page.click('#play-again-btn');
+    await g.advance(50);
+    s = await g.state();
+    check('Começar do zero devolve tudo ao lugar', s.progression.memory === 5 && s.progression.shardsCollected === 0 && s.inventory.items.music === 0 && s.progression.remembered.length === 0);
+
+    const seen = new Set();
+    for (const remembered of [[], ['pai'], ['pai', 'mae']]) {
+      await g.debug('isolate', 'none');
+      for (let i = 0; i < 10; i++) await g.debug('collectShard', `shard_${i}`, false);
+      await g.debug('set', 'progression.remembered', remembered);
+      await g.debug('teleportPlayer', 0, -21, 0, 0);
+      s = await g.hold('KeyW', (q) => q.screen === 'victory', 4000);
+      await g.advance(50);
+      seen.add(await g.page.innerText('.end-message:visible'));
+      if (remembered.length === 2) await g.shot('14-final');
+      await g.page.click('#play-again-btn');
+      await g.advance(50);
+    }
+    check('Três finais, conforme quem lembrou', seen.size === 3, `${seen.size}`);
+    await checkSound(g, 'Som: corda, caixinha e curativo', ['windup', 'musicBox', 'bag']);
+    await g.state('bolso');
+  },
+
+  /** Every staged scare once, and the death sequence. */
+  async sustos(g) {
+    await g.start();
+    await g.debug('isolate', 'none');
+    await g.debug('collectShard', 'flashlight', false);
+    await g.debug('collectShard', 'machete', false);
+    await g.debug('teleportPlayer', 0, 8.4, 0, -0.05);
+    await g.run(1450);
+    check('Rosto na janela depois de pegar o facão', (await g.state()).scare === 'window');
+    await g.advance(16);
+    await g.state('janela');
+    await g.shot('15-janela');
+    await g.run(4000);
+    check('E some', (await g.state()).scare === null);
+
+    const spots = [[-15, 26, 1.1], [-24, 8, 1.4], [15, 16, -1.3], [-10, -32, 0.4], [24, -40, -0.6], [-40, -10, 1.2], [-26, 34, 0], [0, -4, 0], [0, 28, 0]];
+    const stage = async (kind) => {
+      for (const [x, z, yaw] of spots) {
+        for (const turn of [0, 0.5, -0.5]) {
+          await g.debug('teleportPlayer', x, z, yaw + turn, 0);
+          if (await g.debug('scare', kind)) return [x, z, yaw + turn];
+        }
+      }
+      return null;
+    };
+    for (const kind of ['cross', 'peek', 'behind', 'drop', 'torches']) {
+      const at = await stage(kind);
+      if (at) {
+        await g.run(kind === 'drop' ? 1300 : 700);
+        await g.advance(16);
+        await g.state(kind);
+        if (kind === 'drop' || kind === 'peek') await g.shot(`16-${kind}`);
+        // Turn away and walk off: every act has to end by itself
+        await g.debug('teleportPlayer', at[0], at[1], at[2] + Math.PI, 0);
+        await g.run(9000);
+        await g.debug('teleportPlayer', at[0] + (at[0] > 0 ? -50 : 50), at[1], 0, 0);
+        await g.run(16000);
+      }
+      check(`Susto "${kind}" acontece e termina`, at && (await g.state()).scare === null);
+    }
+    check('Susto não tira vida', (await g.state()).player.health === 100);
+
+    await g.debug('teleportPlayer', -26, 34, Math.PI, 0.02);
+    await g.debug('putCreature', 'rake_0', -26, 31.4, 'CHASE');
+    await g.debug('set', 'player.health', 1);
+    let s;
+    for (let i = 0; i < 40; i++) {
+      await g.run(100);
+      s = await g.state();
+      if (s.scare === 'caught') break;
+    }
+    check('Quem mata segura o rosto do jogador antes do fim', s.scare === 'caught' && s.screen === 'playing');
+    await g.run(450);
+    await g.advance(16);
+    await g.state('morte');
+    await g.shot('17-morte');
+    await g.run(1500);
+    check('E só então vem a tela de derrota', (await g.state()).screen === 'gameover');
+    await checkSound(g, 'Som: vidro, sussurro, corda, baque e susto', ['tap', 'whisper', 'rope', 'thud', 'sting', 'snap']);
   },
 
   async combate(g) {
@@ -322,21 +569,24 @@ async function main() {
   await server.listen();
   const url = `http://127.0.0.1:${server.httpServer.address().port}/`;
   try {
-    await Promise.all(
-      names.map(async (name) => {
-        // One browser each: pages of the same browser would share a single GPU process
-        const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
-        try {
-          const g = await openGame(browser, url, name);
-          await SCENARIOS[name](g);
-          await g.finish();
-        } catch (err) {
-          check(`${name}: cenário interrompido`, false, String(err?.message || err).split('\n')[0]);
-        } finally {
-          await browser.close();
-        }
-      })
-    );
+    const run = async (name) => {
+      // One browser each: pages of the same browser would share a single GPU process
+      const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+      try {
+        const g = await openGame(browser, url, name);
+        await SCENARIOS[name](g);
+        await g.finish();
+      } catch (err) {
+        check(`${name}: cenário interrompido`, false, String(err?.message || err).split('\n')[0]);
+      } finally {
+        await browser.close();
+      }
+    };
+    // Software rendering eats a core per browser: three at a time
+    const queue = [...names];
+    await Promise.all(Array.from({ length: 3 }, async () => {
+      while (queue.length) await run(queue.shift());
+    }));
   } finally {
     await server.close();
   }

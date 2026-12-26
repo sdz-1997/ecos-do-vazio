@@ -77,7 +77,7 @@ function vertebra() {
   return ribBase.clone();
 }
 
-function twigDoll(b, x, y, z, s, rng) {
+export function twigDoll(b, x, y, z, s, rng) {
   const st = (a, c, r = 0.012) => b.add('wood', tint(cylinderBetween([x + a[0] * s, y + a[1] * s, z], [x + c[0] * s, y + c[1] * s, z + (rng() - 0.5) * 0.03], r, r * 0.7, 5), 0x9a836a));
   st([0, 0.5], [0, -0.05]);
   st([-0.32, 0.27], [0.32, 0.30]);

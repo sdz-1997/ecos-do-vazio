@@ -5,7 +5,7 @@
 **ECOS DO VAZIO** is a browser-based 3D survival horror game built with **Three.js** and **Vite** (ES modules, zero backend, 100% Portuguese `pt-BR` player-facing copy).
 
 Core loop:
-1. Spawn at `(0, 32)` facing north (`-Z`) toward the glowing full moon and the moonlit **Casebre** cabin `(0, 10)`.
+1. Spawn at `(0, 32)` facing north (`-Z`), a few steps behind the lamp post and the missing-person poster, toward the torch-lit **Casebre** cabin `(0, 10)`.
 2. Enter the cabin through its south doorway (`z = 13`, `x ∈ [-1.2, 1.2]`) to collect the **Lanterna Tática** (flashlight), **Facão Enferrujado** (5-durability melee weapon), **Pedra de Amolar** (whetstone repair), spare battery, and abduction lore note.
 3. Explore the `280×280` forest to recover **10 Artifact Shards** (`CONFIG.LANDMARKS`) while avoiding or repelling **13 creatures** across 5 creepypasta archetypes (`slender`, `rake`, `siren`, `smile`, `eyeless`) using stealth (crouch/light toggle), **Pulso Astral** (`Q`), and melee swings/parries.
 4. Reality shifts progressively across 5 phases (`0` → `4`): *Floresta Enluarada* → *Fissura do Purgatório* → *Entre o Céu e o Inferno* → *Limiar do Vazio* → *THE VOID* (`10/10` shards).
@@ -20,18 +20,21 @@ src/
 ├── core/
 │   ├── config.js            # Shared constants, quality presets, 10 landmarks, phases
 │   └── state.js             # Event bus, initial game state factory, phase helper
+├── assets/                  # CC0 photos, scans and recordings, all listed in CREDITS.md
 ├── render/
+│   ├── assets.js            # Loads src/assets, composes photo surfaces, unpacks scanned models
 │   ├── bake.js              # GPU baker: GLSL recipe -> tileable albedo/roughness + normal/height
-│   ├── surfaces.js          # 14 PBR surface recipes, surfaceMaterial() (UV or triplanar)
+│   ├── surfaces.js          # Photo + procedural surfaces, surfaceMaterial() (UV or triplanar)
 │   ├── atmosphere.js        # Shared time/wind/corruption uniforms, moon direction, height fog patch
-│   ├── postfx.js            # HDR target, AO + volumetric light, bloom, AgX grade, fear/hurt
+│   ├── postfx.js            # HDR target, AO, flame haze, shutter blur, bloom, lens and film grade
 │   └── geo.js               # Merge/tint/tube helpers, SDF primitives, surface-nets mesher
 ├── world/
 │   ├── noise.js             # Seeded PRNG (mulberry32), 2D noise, fbm
-│   ├── environment.js       # World assembly, lights, interactables, quality, per-frame update
+│   ├── environment.js       # World assembly, interactables, quality, per-frame update
 │   ├── terrain.js           # Height function, trails, splat-mapped ground, void fissures
-│   ├── sky.js               # Moon, eclipse, clouds, stars, final-phase rift
-│   ├── vegetation.js        # Spruce LODs + baked impostors, GPU grass/ferns, rocks, logs
+│   ├── sky.js               # Overcast night, eclipse, final-phase rift
+│   ├── vegetation.js        # Hardwoods (BatchedMesh), scanned props and bushes, 3D leaf litter, fern
+│   ├── lamps.js             # Torches, lamp post, and the 4 point lights every lamp shares
 │   ├── batch.js             # World-wide static batching, one shadow proxy, shared props
 │   ├── cabin.js             # Casebre: logs, roof, porch, furnished interior
 │   ├── landmarks.js         # The 10 hand-built shard locations
@@ -44,7 +47,8 @@ src/
 │   ├── viewmodel.js         # Sculpted hands, flashlight, wearing/breaking machete
 │   └── controller.js        # Input (PointerLock/drag/keys), physics, collision, actions
 ├── audio/
-│   ├── dsp.js               # Offline synthesis: every sound as sample maths (steps, throats, horn, beds)
+│   ├── recordings.js        # Decodes the CC0 field recordings; they replace the recipe of the same name
+│   ├── dsp.js               # Offline synthesis for what nobody can record, and the fallback for the rest
 │   ├── render.worker.js     # Renders dsp.js recipes off the main thread at boot
 │   └── soundEngine.js       # 3D mixer, rooms, levels (MIX) and the director (CAST) that cues creatures
 ├── fx/
@@ -52,8 +56,12 @@ src/
 ├── styles/
 │   └── hud.css              # Interface styling (pt-BR)
 └── ui/
-    ├── carving.js           # Knife-cut titles, tally marks, torn notebook page (canvas)
+    ├── paper.js             # Torn notebook page and the missing-person poster (canvas)
     └── hud.js               # Menus, in-game markings, notes, end screens
+tools/
+├── build-assets.py          # Poly Haven downloads -> src/assets/tex
+├── pack-models.mjs          # Poly Haven scans -> src/assets/props.bin
+└── build-audio.py           # Field recordings -> src/assets/audio
 tests/
 └── verify-game.mjs          # `npm test`: three parallel headless Chromium scenarios
 ```
@@ -66,7 +74,7 @@ Each swarm worker owns **only** its assigned paths and must never edit files own
 | --- | --- | --- |
 | `skills-ops` | `/home/antigravity/.agents/**`, `.agents/**`, `AGENTS.md` | Curated skills, reference guides, agent templates, project guide |
 | `scaffold` | `package.json`, `vite.config.js`, `index.html`, `src/core/config.js`, `src/core/state.js` | Dependencies (`npm install` owner), Vite config, shared contracts |
-| `render` | `src/render/**` | Baked surfaces, atmosphere, post-processing, geometry/SDF toolkit |
+| `render` | `src/render/**`, `src/assets/**`, `tools/**` | Photo and baked surfaces, recordings, atmosphere, post-processing, geometry/SDF toolkit |
 | `world` | `src/world/**` | Seeded terrain, moon, forest, cabin, landmarks, portal, interactables |
 | `creatures` | `src/entities/sculpt.js`, `src/entities/models.js`, `src/entities/creatures.js` | Procedural rigs/textures, 13-entity AI, fairness spawn rules, melee/parry |
 | `player-combat` | `src/player/viewmodel.js`, `src/player/controller.js` | FP rig, resilient input, movement/sliding collisions, actions, victory/death |
@@ -77,31 +85,31 @@ Each swarm worker owns **only** its assigned paths and must never edit files own
 
 ## 60-FPS Three.js Procedural Rules
 
-- **Zero Blender / Zero External Assets**: No `.glb`, `.gltf`, `.obj`, `.fbx`, `.blend`, `.png`, `.jpg`, `.mp3`, or `.wav` files anywhere in the project. All geometry, materials, textures, shaders, and audio are generated procedurally at runtime.
-- **InstancedMesh Everywhere for Repetition**: Batch pine trunks, canopy tiers, dead trees, boulders, and cliff ridges via `THREE.InstancedMesh` so static forest draw calls stay under ~15.
-- **Baked surfaces first**: New materials come from a recipe in `render/surfaces.js`, used through `surfaceMaterial()`. Static props go through `world/batch.js` so they add triangles, not draw calls.
+- **Bundled CC0 assets only**: Photo textures, scanned models and field recordings are allowed when they are CC0, live in `src/assets/`, are produced by a script in `tools/` and are listed in `src/assets/CREDITS.md`. Nothing is fetched from another host at runtime. Creatures, buildings and everything specific to this story stay hand-built in code.
+- **Batch repetition**: Trees, scanned props and bushes are one `THREE.BatchedMesh` each, switched on by distance; leaves and ferns are GPU-placed instances that follow the player.
+- **Surfaces**: Natural materials come from the photos in `render/assets.js`; anything else from a recipe in `render/surfaces.js`. Use both through `surfaceMaterial()`. Static props go through `world/batch.js` so they add triangles, not draw calls.
 - **Organic shapes come from SDFs**: Creatures and hands are sculpted with `createSculpt()` into a single mesh. Colour, glow, roughness and cloth sway live in vertex attributes, so extra detail never costs another draw call.
 - **Lighting is graded in one place**: Materials output linear HDR; exposure, bloom, tone mapping and colour live in `render/postfx.js`. Do not set `renderer.toneMapping` or add CSS vignettes.
-- **Draw Calls `< 80`**: Keep total `renderer.info.render.calls` strictly below `80` during active gameplay. The count includes shadow maps and post-processing. Do not attach lights to monsters or pickups. The light set is fixed: moon (shadows), hemisphere, flashlight (shadows), porch, lamp, hearth, portal, and one roaming light that serves the nearest landmark. Never toggle `light.visible`; it recompiles every shader. Set intensity to 0 instead.
+- **Draw Calls `< 80`**: Keep total `renderer.info.render.calls` strictly below `80` during active gameplay. The count includes shadow maps and post-processing. Do not attach lights to monsters or pickups. The light set is fixed: moon, hemisphere, flashlight (the only one with shadows), portal, and four point lights in `world/lamps.js` that move to the nearest flames and bulbs. New lamps are `lamps.add()` emitters, never new lights. Never toggle `light.visible`; it recompiles every shader. Set intensity to 0 instead.
 - **Adaptive `pixelRatio` & Quality Presets**: Apply `CONFIG.QUALITY_PRESETS[state.quality]` (`high: 1.5`, `medium: 1.15`, `low: 0.85`) for `pixelRatio`, `treeCount`, `rockCount`, `shadows`, `shadowMapSize`, and particle scaling. `main.js` also lowers the internal resolution (down to 50%) when the frame rate drops below 50. Clamp `dt <= 0.05` and step simulation on a fixed `1/60s` timestep.
 - **Zero Per-Frame Heap Allocations**: Reuse scratch `THREE.Vector3` / `THREE.Matrix4` / `THREE.Color` instances inside `update()` loops; throttle full creature rig animation beyond `70m`.
 - **Input & Audio Resilience**: Wrap `requestPointerLock()` and `AudioContext` creation/resume in `try/catch`, provide drag-to-look + arrow-key look fallbacks, and never throw in headless/iframe environments.
 
 ## Art Direction (read before adding anything visible or audible)
 
-- **Look**: pushed night film. Dense blacks, thin colour, grey-green moon, visible grain. No teal-and-orange, no neon, no floating glowing gems, no swirling portals. The only clean light in the game is the dawn road inside the arch.
-- **Interface**: the screen is empty unless something changed. No bars that are always on, key chips, badges, uppercase tracked labels or panels. Titles are carved (`ui/carving.js`), interface text is Loved by the King, notes are Reenie Beanie on notebook paper. The two typefaces are the only bundled assets, from npm (`@fontsource`).
+- **Look**: a cheap camcorder in real woods at night. Almost black, warm where there is fire, neutral where the flashlight lands. Bare trunks close on every side, a floor of dead leaves, haze around flames. The picture has lens bend, soft edges, shutter blur, vignette and grain. No visible moon before the red phases, no neon, no glowing gems, no beams of light over objectives. Objects of the story hang from ropes, are nailed to trees or lie on tables.
+- **Interface**: two small plain lines top left (objective, count), a battery top right, one ring at the bottom that fills in when something can be used. Everything else appears only when it changes. Menus, titles and thoughts are IM Fell English; notes are Reenie Beanie on notebook paper; HUD text is the system sans. Fonts come from npm (`@fontsource`).
 - **Writing**: short spoken pt-BR, as someone scared would say it. Notes are by Dirceu and Neide and each one tells the player something true about the rules. No prophecy, no capitalised abstractions.
-- **Sound**: model the cause, not the tone. New sounds are recipes in `audio/dsp.js` with a level in `MIX`; never schedule bare oscillators. Crickets stop when a creature is near, so nothing else may silence them.
+- **Sound**: real recordings first (`tools/build-audio.py`), synthesis in `audio/dsp.js` only for what does not exist. Every sound has a level in `MIX`; never schedule bare oscillators. Crickets stop when a creature is near, so nothing else may silence them.
 
 ## Curated Skills & Agent Templates
 
 Installed locally under `.agents/` (skills mirrored to `/home/antigravity/.agents/skills/`):
 
-- **Skills** (`.agents/skills/<name>/SKILL.md`): `3d-web-experience`, `game-development` (plus `references/*.md`), `develop-web-game`, `frontend-design`.
+- **Skills** (`.agents/skills/<name>/SKILL.md`): `3d-web-experience`, `game-development` (plus `references/*.md`), `develop-web-game`, `frontend-design`, `threejs-cinematic-scenes` (MIT), and from awesome-gamedev-agent-skills (Apache-2.0) `threejs-gltf-loading`, `threejs-materials-lighting`, `shader-programming`, `performance-optimization`, `audio-design`.
 - **Agent Templates** (`.agents/agents/<name>.md`): `game-designer`, `game-developer`, `3d-artist`.
 
-> Note: Generic references in upstream agent templates to Blender, Unity, or Unreal do **not** apply to this repo — follow the zero-Blender, pure procedural Three.js rules above.
+> Note: Generic references in upstream agent templates to Blender, Unity, or Unreal do **not** apply to this repo — follow the Three.js rules above.
 
 ## Testing
 

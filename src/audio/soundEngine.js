@@ -1,14 +1,15 @@
 import { CONFIG } from '../core/config.js';
 import { RATE } from './dsp.js';
+import { loadRecordings, RECORDED } from './recordings.js';
 
 /**
- * Plays the sounds rendered by dsp.js: a 3D mix that follows the player's head,
+ * Plays the field recordings and the sounds rendered by dsp.js: a 3D mix that follows the player's head,
  * two rooms (forest, cabin), and a small director that decides who is heard and when.
  */
 
 /** Loudest moment of each sound at arm's length, in dB as measured by loudness(). */
 const MIX = {
-  stepDirt: -31, stepWood: -31, wind: -33, night: -42, heart: -30, rustle: -30, metal: -26, paper: -29,
+  stepDirt: -31, stepWood: -31, wind: -33, night: -38, heart: -30, rustle: -30, metal: -26, paper: -29,
   swing: -26, hit: -17, wound: -16, breathIn: -33, breathOut: -34, creak: -30, treeCreak: -24, snap: -20,
   owl: -22, fire: -25, pulse: -17, shard: -22, broken: -18, sharpen: -26, static: -21, switchOn: -30,
   switchOff: -31, growl: -17, scream: -11, rasp: -19, laugh: -19, knife: -23, presence: -19, siren: -11,
@@ -60,6 +61,15 @@ export function createSoundEngine(eventBus) {
     if (bus && (name === 'forestRoom' || name === 'cabinRoom')) hangRooms();
   }
 
+  const silent = new Set(RECORDED);
+  let recorded = -1;
+  loadRecordings(RATE, (t) => { if (!disposed) store(t); }, (name) => silent.delete(name))
+    .catch(() => silent.clear())
+    .then(() => {
+      recorded = silent.size;
+      if (recorded < RECORDED.length) renderHere();
+    });
+
   try {
     worker = new Worker(new URL('./render.worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }) => {
@@ -67,6 +77,7 @@ export function createSoundEngine(eventBus) {
       worker.terminate();
       worker = null;
     };
+    worker.postMessage(RECORDED);
     worker.onerror = () => {
       worker = null;
       renderHere();
@@ -80,7 +91,7 @@ export function createSoundEngine(eventBus) {
     const { RECIPES, loudness } = await import('./dsp.js');
     for (const [name, make] of Object.entries(RECIPES)) {
       if (disposed) return;
-      if (bank.has(name)) continue;
+      if (bank.has(name) || silent.has(name)) continue;
       await new Promise((done) => setTimeout(done, 30));
       make().forEach((take, index) => {
         const channels = take instanceof Float32Array ? [take] : take;
@@ -270,18 +281,19 @@ export function createSoundEngine(eventBus) {
   }
 
   /** A loop that is always running once rendered; only its level moves. */
-  function bed(name, target, { outside = true, at = null, y = 1, ref = 3, time = 0.6 } = {}) {
+  function bed(name, target, { outside = true, at = null, y = 1, ref = 3, time = 0.6, sound = name } = {}) {
     let b = beds.get(name);
     if (!b) {
-      const take = bank.get(name)?.[0];
+      const take = bank.get(sound)?.[0];
       if (!take || target < 0.001) return;
       const src = ctx.createBufferSource();
       src.buffer = bufferOf(take);
       src.loop = true;
       const amp = gainNode(0);
+      let pan = null;
       src.connect(amp);
       if (at) {
-        const pan = ctx.createPanner();
+        pan = ctx.createPanner();
         pan.panningModel = 'HRTF';
         pan.distanceModel = 'inverse';
         pan.refDistance = ref;
@@ -291,8 +303,12 @@ export function createSoundEngine(eventBus) {
         pan.connect(outside ? bus.outside : bus.body);
       } else amp.connect(outside ? bus.outside : bus.body);
       src.start(0, Math.random() * src.buffer.duration);
-      b = { src, amp, unit: levelGain(name, take), last: -1 };
+      b = { src, amp, pan, at, unit: levelGain(sound, take), last: -1 };
       beds.set(name, b);
+    }
+    if (b.pan && b.at !== at) {
+      b.at = at;
+      setPosition(b.pan, at.x, y, at.z, 0.12);
     }
     const v = target * b.unit;
     if (Math.abs(v - b.last) > 0.0004) {
@@ -313,6 +329,8 @@ export function createSoundEngine(eventBus) {
 
   /** Per-creature memory: last state heard, where it last stepped, when it speaks next. */
   const minds = new Map();
+  let flames = [];
+  let torch = null;
   let clock = 0;
   let nextOmen = 9;
   let heartIn = 0.5;
@@ -443,6 +461,18 @@ export function createSoundEngine(eventBus) {
       bed('wind', (0.75 + corruption * 0.5) * (lost ? 0.5 : 1));
       bed('night', lost ? 0 : hush * Math.pow(1 - corruption, 1.6), { time: hush < 0.5 ? 0.25 : 2.5 });
       bed('fire', 1, { outside: false, at: { x: cabin.x - 2.65, z: cabin.z + 1.25 }, y: 0.5, ref: 1.3 });
+      // The nearest torch crackles; the voice slides over when another one becomes nearest
+      let flame = null;
+      let near = 24;
+      for (let i = 0; i < flames.length; i++) {
+        const d = Math.hypot(flames[i].x - p.x, flames[i].z - p.z);
+        if (d < near) {
+          near = d;
+          flame = flames[i];
+        }
+      }
+      if (flame) torch = flame;
+      if (torch) bed('torch', flame ? smooth(24, 14, near) : 0, { sound: 'fire', at: torch, y: 1.6, ref: 1.1, time: 0.3 });
       bed('void', lost ? 0.7 : corruption < 0.05 ? 0 : 0.35 + corruption * 1.5, { time: 1.5 });
       bed('portal', state.progression.portalOpen && live ? 1 : 0, { at: CONFIG.PORTAL_POS, y: 3, ref: 7 });
       bed('static', live ? Math.pow(clamp(p.staticIntensity || 0, 0, 1), 1.3) : 0, { outside: false, time: 0.05 });
@@ -532,8 +562,13 @@ export function createSoundEngine(eventBus) {
 
   /** For automated checks: what is loaded and what is sounding right now. */
   function inspect() {
-    return { ready: bank.size, rendering: Boolean(worker), context: ctx?.state ?? 'none', voices: voices.map((v) => v.name), heard: Object.fromEntries(heard), beds: Object.fromEntries([...beds].map(([k, b]) => [k, +b.last.toFixed(3)])) };
+    return { ready: bank.size, rendering: Boolean(worker) || recorded < 0, recorded, context: ctx?.state ?? 'none', voices: voices.map((v) => v.name), heard: Object.fromEntries(heard), beds: Object.fromEntries([...beds].map(([k, b]) => [k, +b.last.toFixed(3)])) };
   }
 
-  return { init, update, setMuted, dispose, inspect };
+  /** Torches that crackle: [{ x, z }] */
+  function setFlames(list) {
+    flames = list;
+  }
+
+  return { init, update, setMuted, setFlames, dispose, inspect };
 }

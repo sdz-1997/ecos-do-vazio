@@ -36,6 +36,28 @@ export function trailDistance(x, z) {
   return d;
 }
 
+/** Points every `gap` metres just beside the trails, alternating sides. */
+export function trailPoints(gap) {
+  const out = [];
+  let side = 1;
+  for (const t of TRAILS) {
+    let left = gap * 0.45;
+    for (let i = 0; i < t.length - 1; i++) {
+      const [ax, az] = t[i];
+      const [bx, bz] = t[i + 1];
+      const l = Math.hypot(bx - ax, bz - az);
+      while (left < l) {
+        const k = left / l;
+        out.push([ax + (bx - ax) * k - ((bz - az) / l) * 1.7 * side, az + (bz - az) * k + ((bx - ax) / l) * 1.7 * side]);
+        side = -side;
+        left += gap;
+      }
+      left -= l;
+    }
+  }
+  return out;
+}
+
 const landmarkHeights = LANDMARKS.map((lm) => clamp(fbm(lm.x * 0.022 + 3.1, lm.z * 0.022 - 1.7, 3, 2.0, 0.5, 101) * 2.1 * 0.55, -0.35, 1.35));
 
 /** Authoritative elevation shared by mesh, physics, props and creatures. */
@@ -93,14 +115,14 @@ export function createTerrain() {
   }
   geo.computeVertexNormals();
 
-  // Vertex heights double as a GPU lookup so grass sits exactly on the triangles
+  // Vertex heights double as a GPU lookup so leaves sit exactly on the triangles
   const half = new Uint16Array(n * n * 4);
   for (let i = 0; i < half.length; i++) half[i] = THREE.DataUtils.toHalfFloat(height[i]);
   const heightTex = new THREE.DataTexture(half, n, n, THREE.RGBAFormat, THREE.HalfFloatType);
   heightTex.magFilter = heightTex.minFilter = THREE.LinearFilter;
   heightTex.needsUpdate = true;
 
-  // Mask: R path, G clearing/ash, B moss, A vegetation density
+  // Mask: R path, G clearing/ash, B fallen leaves, A vegetation density
   const M = 512;
   const span = CONFIG.WORLD_SIZE;
   const mask = new Uint8Array(M * M * 4);
@@ -110,8 +132,8 @@ export function createTerrain() {
       const z = ((j + 0.5) / M - 0.5) * span;
       const w = fbm(x * 0.22, z * 0.22, 2, 2.0, 0.5, 611) * 1.3;
       const main = Math.min(segDist(x, z, S.x, S.z + 2, C.x, C.z + 4), segDist(x, z, C.x, C.z - 3.5, P.x, P.z + 5.5));
-      let path = 1 - smoothstep(0.9, 2.7, main + w);
-      path = Math.max(path, (1 - smoothstep(0.4, 1.7, trailDistance(x, z) + w * 0.9)) * 0.85);
+      let path = 1 - smoothstep(0.55, 1.75, main + w);
+      path = Math.max(path, (1 - smoothstep(0.3, 1.4, trailDistance(x, z) + w * 0.9)) * 0.85);
       let clear = 1 - smoothstep(6.5, 11, Math.hypot(x - P.x, z - P.z) + w);
       for (const lm of LANDMARKS) clear = Math.max(clear, (1 - smoothstep(2.0, 6.0, Math.hypot(x - lm.x, z - lm.z) + w)) * 0.85);
       const cabin = Math.abs(x - C.x) < 3.9 && z > C.z - 3.4 && z < C.z + 5.6;
@@ -122,7 +144,9 @@ export function createTerrain() {
       const o = (j * M + i) * 4;
       mask[o] = clamp(Math.max(path, yard * 0.6), 0, 1) * 255;
       mask[o + 1] = clamp(clear, 0, 1) * 255;
-      mask[o + 2] = clamp(moss, 0, 1) * 255;
+      // Leaves drift thick against the edges of the path and thin out where feet pass
+      const drift = 0.55 + 0.6 * fbm(x * 0.31 + 5, z * 0.31, 2, 2.0, 0.5, 717) + 0.3 * smoothstep(0.05, 0.6, path) * (1 - path);
+      mask[o + 2] = cabin ? 0 : clamp(drift * (1 - path * 0.80) * (1 - clear * 0.45) + 0.06, 0.05, 1) * 255;
       mask[o + 3] = clamp(veg, 0, 1) * 255;
     }
   }
@@ -167,27 +191,27 @@ export function createTerrain() {
           float slope = 1.0 - normalize(vGn).y;
           float broad = gn(p * 0.045) * 0.6 + gn(p * 0.21) * 0.4;
           // Two rotated scales cross-faded by noise hide the tiling
-          vec2 u1 = p * 0.36, u2 = mat2(0.76, 0.65, -0.65, 0.76) * p * 0.27 + 7.3;
-          float mixer = smoothstep(0.38, 0.62, gn(p * 0.35 + 9.0));
+          vec2 u1 = p * 0.62, u2 = mat2(0.76, 0.65, -0.65, 0.76) * p * 0.51 + 7.3;
+          float mixer = smoothstep(0.38, 0.62, gn(p * 0.35 + 9.0)), moss = smoothstep(0.42, 0.78, gn(p * 0.10 + 40.0) * 0.7 + broad * 0.3);
           vec4 a = mix(texture2D(tA, u1), texture2D(tA, u2), mixer);
           vec4 an = mix(texture2D(tAn, u1), texture2D(tAn, u2), mixer);
           vec4 b = texture2D(tB, u2 * 1.25), bn = texture2D(tBn, u2 * 1.25);
           vec4 c = texture2D(tC, u1 * 0.95), cn = texture2D(tCn, u1 * 0.95);
           vec4 d = texture2D(tD, u2 * 0.75), dn = texture2D(tDn, u2 * 0.75);
-          // Height-aware blending: needles fill hollows, stones poke through
-          vec4 w = vec4(1.0, smoothstep(0.25, 0.85, m.b * 0.8 + broad * 0.5) * (1.0 - m.r), 0.0, 0.0);
-          w.z = m.r * 1.5; w.w = smoothstep(0.16, 0.42, slope + (broad - 0.5) * 0.2) * 1.8 + m.g * 0.35;
+          // Height-aware blending: leaves fill hollows, stones poke through
+          vec4 w = vec4(1.0, moss * (1.0 - m.r), 0.0, 0.0);
+          w.z = m.r * 2.2; w.w = smoothstep(0.16, 0.42, slope + (broad - 0.5) * 0.2) * 1.8 + m.g * 0.35;
           vec4 hts = vec4(an.a, bn.a, cn.a, dn.a) + w * 1.1 - step(w, vec4(0.01)) * 9.0;
           float top = max(max(hts.x, hts.y), max(hts.z, hts.w)) - 0.22;
           w = max(hts - top, 0.0); w /= (w.x + w.y + w.z + w.w);
           gAlb = a * w.x + b * w.y + c * w.z + d * w.w;
           gNor = (an * w.x + bn * w.y + cn * w.z + dn * w.w).xyz * 2.0 - 1.0;
-          gAlb.rgb *= 0.62 + 0.75 * broad;
+          gAlb.rgb *= 0.55 + 0.80 * broad;
           float ash = m.g * smoothstep(0.35, 0.75, gn(p * 0.8) * 0.5 + broad * 0.6);
           gAlb.rgb = mix(gAlb.rgb, vec3(0.085, 0.082, 0.080) * (0.6 + broad), ash * 0.6);
           // Standing water in the lowest hollows
-          float wet = smoothstep(0.50, 0.18, (an.a + cn.a) * 0.5) * smoothstep(-0.05, -0.7, vG.y) ;
-          gAlb.rgb *= 1.0 - wet * 0.5; gAlb.a = mix(gAlb.a, 0.10, wet);
+          float wet = smoothstep(0.62, 0.30, cn.a) * smoothstep(0.56, 0.70, gn(p * 0.16 + 3.0)) * m.r;
+          gAlb.rgb *= 1.0 - wet * 0.55; gAlb.a = mix(gAlb.a, 0.16, wet); gNor.xy *= 1.0 - wet * 0.8;
           diffuseColor.rgb = gAlb.rgb;
 
           float corr = clamp(uCorruption, 0.0, 1.0); gCrack = 0.0;

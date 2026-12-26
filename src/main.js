@@ -8,6 +8,7 @@ import { createSoundEngine } from './audio/soundEngine.js';
 import { createFXManager } from './fx/particles.js';
 import { createUI } from './ui/hud.js';
 import { createPostFX } from './render/postfx.js';
+import { loadAssets } from './render/assets.js';
 
 const FIXED_DT = 1 / 60;
 const MAX_FRAME_DT = 0.05;
@@ -65,6 +66,7 @@ function initGame() {
   const creatureManager = createCreatureManager(scene, world, eventBus);
   const playerController = createPlayerController(camera, scene, canvas, eventBus);
   const soundEngine = createSoundEngine(eventBus);
+  soundEngine.setFlames(world.emitters.filter((e) => e.flame));
   const fxManager = createFXManager(scene, camera, eventBus);
 
   function applyQuality(qualityKey) {
@@ -133,16 +135,15 @@ function initGame() {
   }
 
   function updateTitleCamera(t) {
-    // Gentle drift inside the cleared south corridor overlooking Casebre (0,10) & northern Full Moon
-    const camX = Math.sin(t * 0.16) * 7.0;
-    const camZ = 31.2 + Math.cos(t * 0.12) * 2.8;
-    const groundY = world.getHeightAt(camX, camZ);
-    const camY = groundY + 3.45 + Math.sin(t * 0.23) * 0.35;
+    // Someone standing still with a camera, a few steps short of the lamp post
+    const camX = -0.9 + Math.sin(t * 0.21) * 0.10;
+    const camZ = 38.4 + Math.cos(t * 0.17) * 0.10;
+    const camY = world.getHeightAt(camX, camZ) + 1.62 + Math.sin(t * 0.9) * 0.012;
 
     camera.position.set(camX, camY, camZ);
-    // Wide screens frame the cabin on the right, leaving the left for the title
-    const shift = camera.aspect > 1.2 ? -6.4 : 0;
-    titleLookTarget.set(shift + Math.sin(t * 0.11) * 1.4, 5.2 + Math.cos(t * 0.15) * 0.25, 6.0);
+    // Wide screens leave the left for the title
+    const shift = camera.aspect > 1.2 ? -1.7 : 0.6;
+    titleLookTarget.set(shift + Math.sin(t * 0.33) * 0.10 + Math.sin(t * 1.3) * 0.02, 2.35 + Math.cos(t * 0.27) * 0.08, 28.0);
     camera.lookAt(titleLookTarget);
     camera.rotation.order = 'YXZ';
     playerPosVec.set(camX, camY, camZ);
@@ -394,7 +395,7 @@ function initGame() {
 
   const postInputs = {
     moon: world.lights.moon,
-    lamp: world.lights.lamp,
+    lamps: world.lights.pool,
     spot: playerController.flashlight,
     fear: 0,
     hurt: 0,
@@ -784,9 +785,11 @@ function initGame() {
   rafId = requestAnimationFrame(animate);
 }
 
-function boot() {
+async function boot() {
   const veil = document.getElementById('boot');
+  const bar = veil?.querySelector('[data-progress]');
   try {
+    await loadAssets((k) => bar?.style.setProperty('transform', `scaleX(${k.toFixed(3)})`));
     initGame();
     if (veil) {
       veil.classList.add('is-done');

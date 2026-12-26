@@ -43,6 +43,9 @@ export function patchFog() {
   THREE.ShaderChunk.fog_vertex = `
 #ifdef USE_FOG
   vec4 fogWorldPos = vec4(transformed, 1.0);
+  #ifdef USE_BATCHING
+    fogWorldPos = batchingMatrix * fogWorldPos;
+  #endif
   #ifdef USE_INSTANCING
     fogWorldPos = instanceMatrix * fogWorldPos;
   #endif

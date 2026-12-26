@@ -558,6 +558,8 @@ export function createPlayerController(camera, scene, domElement, eventBus) {
           state.progression.activeLore = {
             title: best.loreTitle,
             body: best.loreBody || '',
+            poster: best.poster,
+            aside: best.aside,
           };
           emit('lore:open', state.progression.activeLore);
         }

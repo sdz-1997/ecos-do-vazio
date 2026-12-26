@@ -1,22 +1,21 @@
-import '@fontsource/loved-by-the-king/latin-400.css';
+import '@fontsource/im-fell-english/latin-400.css';
+import '@fontsource/im-fell-english-sc/latin-400.css';
 import '@fontsource/reenie-beanie/latin-400.css';
 import { CONFIG } from '../core/config.js';
-import { carve, notebookPage, tally } from './carving.js';
+import { missingPoster, notebookPage } from './paper.js';
 
 const MAX_TOASTS = 1;
 // Diagnóstico de desempenho: abra o jogo com ?fps na URL
 const SHOW_FPS = new URLSearchParams(window.location.search).has('fps');
 const TOAST_DEFAULT_DURATION = 4.6;
 const TOAST_EXIT_DURATION = 0.7;
-const COMPASS_HALF_SPAN_PX = 130;
+const COMPASS_HALF_SPAN_PX = 110;
 // Positive bearing maps right (+X); verify against player controller if sign differs.
 const BEARING_RIGHT_SIGN = 1;
 
 const VICTORY_TEXT =
   'Do outro lado era estrada. Cinco da manhã, um caminhão passando. O motorista jurou que não tem mata nenhuma ali.';
 const DEFAULT_DEATH = 'Você não viu o que era.';
-const BONE = '#d6cbb0';
-const RED = '#a83a2c';
 
 function normalizeAngle(rad) {
   let a = rad;
@@ -55,14 +54,12 @@ function normalizeTone(tone) {
   return 'neutral';
 }
 
-const CONTROLS = [
-  ['WASD', 'anda'], ['Shift', 'corre'], ['C', 'agacha'], ['E', 'pega, lê, abre'],
-  ['F', 'lanterna'], ['Clique', 'facão'], ['Q', 'pulso'], ['Esc', 'para'],
-];
+const CONTROLS =
+  'WASD anda, mouse olha, F lanterna, C agacha, Shift corre, E pega e lê, clique usa o facão, Q solta o pulso, Esc para.';
 
 /**
- * Menus, notes and the in-game markings. The rule for play: the screen stays empty
- * unless something changed, and what does appear looks cut, painted or handwritten.
+ * Menus, notes and the in-game markings. The rule for play: two small lines in the
+ * corner, a battery, a ring at the bottom, and nothing else unless something changed.
  *
  * @param {HTMLElement} rootEl
  * @param {{ on?: Function, off?: Function, emit?: Function }} eventBus
@@ -86,7 +83,8 @@ export function createUI(rootEl, eventBus, actions = {}) {
     <div class="fx-damage" aria-hidden="true"></div>
 
     <div class="hud-layer is-hidden">
-      <canvas class="hud-tally" data-role="tally" aria-hidden="true"></canvas>
+      <div class="hud-task"><b data-role="task"></b><span data-role="count"></span></div>
+      <div class="hud-battery" data-role="battery" aria-hidden="true"><i data-role="charge"></i></div>
       <div class="hud-bearing" data-role="bearing" aria-hidden="true">
         <svg viewBox="0 0 24 30"><path d="M2 2.5 L6.5 1 L12.4 15.5 L18.8 0.6 L22 3.2 L13.6 22.8 L12.1 29 L10.4 22.4 Z"/></svg>
       </div>
@@ -95,9 +93,12 @@ export function createUI(rootEl, eventBus, actions = {}) {
       <svg class="hud-pulse" data-role="pulse-box" viewBox="0 0 60 60" aria-hidden="true">
         <path data-role="pulse-fill" pathLength="1" d="M30 5.5 C43 4.6 55.2 16 54.6 30.4 C54.4 44 43.6 55 29.4 54.6 C15.6 54.4 5 43.4 5.4 29.6 C5.6 16.4 16.4 5.8 31.6 5.2"/>
       </svg>
-      <div class="hud-prompt is-hidden" data-role="prompt"><b>E</b> <span data-role="prompt-text"></span></div>
+      <div class="hud-act" data-role="prompt">
+        <span data-role="prompt-text"></span>
+        <div class="hud-ring"><b data-role="prompt-verb"></b><i>E</i></div>
+      </div>
       <div class="hud-body" data-role="vitals">
-        ${[['health', 'vida'], ['stamina', 'fôlego'], ['sanity', 'lucidez'], ['battery', 'pilha'], ['blade', 'facão']]
+        ${[['health', 'vida'], ['stamina', 'fôlego'], ['sanity', 'lucidez'], ['blade', 'facão']]
           .map(([key, word]) => `<div class="stroke stroke--${key}" data-role="${key}"><span>${word}</span><i><u></u></i></div>`)
           .join('')}
       </div>
@@ -106,7 +107,7 @@ export function createUI(rootEl, eventBus, actions = {}) {
     <div class="toast-container" data-role="toasts" aria-live="polite"></div>
 
     <section class="screen title-overlay" data-role="title-overlay">
-      <h1 class="carved" data-role="title-mark"><span class="sr">Ecos do Vazio</span></h1>
+      <h1>Ecos do Vazio</h1>
       <div class="menu">
         <button id="start-game-btn" type="button">Entrar</button>
         <div data-role="title-options">
@@ -122,21 +123,21 @@ export function createUI(rootEl, eventBus, actions = {}) {
           </div>
         </div>
       </div>
-      <p class="aside">Melhor de fone, com a luz apagada.</p>
+      <p class="aside">${CONTROLS}<br />Melhor de fone, com a luz apagada.</p>
     </section>
 
     <section class="screen pause-overlay is-hidden" data-role="pause-overlay" role="dialog" aria-modal="true" aria-label="Jogo pausado">
-      <h2 class="carved" data-role="pause-mark"><span class="sr">Parado</span></h2>
+      <h2 data-role="pause-task">Parado</h2>
       <div class="menu">
         <button id="resume-btn" type="button">Voltar</button>
         <button id="restart-btn" type="button">Começar de novo</button>
         <div data-role="pause-options"></div>
       </div>
-      <dl class="keys">${CONTROLS.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
+      <p class="aside">${CONTROLS}</p>
     </section>
 
     <section id="end-overlay" class="screen is-hidden" role="dialog" aria-modal="true" aria-live="assertive">
-      <h2 class="carved" data-role="end-mark"><span class="sr" data-role="end-title"></span></h2>
+      <h2 data-role="end-title"></h2>
       <p class="end-message" data-role="end-message"></p>
       <p class="end-tally" data-role="end-tally"></p>
       <div class="menu"><button id="play-again-btn" type="button">Tentar de novo</button></div>
@@ -147,8 +148,9 @@ export function createUI(rootEl, eventBus, actions = {}) {
         <canvas data-role="page" aria-hidden="true"></canvas>
         <h3 data-role="lore-title"></h3>
         <p data-role="lore-body"></p>
-        <button id="close-lore-btn" type="button">Guardar <b>E</b></button>
       </article>
+      <p class="lore-aside" data-role="lore-aside"></p>
+      <button id="close-lore-btn" type="button">Guardar</button>
     </section>
   `;
 
@@ -159,7 +161,10 @@ export function createUI(rootEl, eventBus, actions = {}) {
     fxDamage: q('.fx-damage'),
     muteBtn: q('#mute-btn'),
     hudLayer: q('.hud-layer'),
-    tally: role('tally'),
+    task: role('task'),
+    count: role('count'),
+    battery: role('battery'),
+    charge: role('charge'),
     bearing: role('bearing'),
     fpsBadge: role('fps-badge'),
     pulseBox: role('pulse-box'),
@@ -167,12 +172,12 @@ export function createUI(rootEl, eventBus, actions = {}) {
     reticle: role('reticle'),
     prompt: role('prompt'),
     promptText: role('prompt-text'),
+    promptVerb: role('prompt-verb'),
     toasts: role('toasts'),
     titleOverlay: role('title-overlay'),
-    titleMark: role('title-mark'),
     titleOptions: role('title-options'),
     pauseOverlay: role('pause-overlay'),
-    pauseMark: role('pause-mark'),
+    pauseTask: role('pause-task'),
     pauseOptions: role('pause-options'),
     options: role('options'),
     qualitySelect: q('#quality-select'),
@@ -180,7 +185,6 @@ export function createUI(rootEl, eventBus, actions = {}) {
     resumeBtn: q('#resume-btn'),
     restartBtn: q('#restart-btn'),
     endOverlay: q('#end-overlay'),
-    endMark: role('end-mark'),
     endTitle: role('end-title'),
     endMessage: role('end-message'),
     endTally: role('end-tally'),
@@ -189,12 +193,13 @@ export function createUI(rootEl, eventBus, actions = {}) {
     page: role('page'),
     loreTitle: role('lore-title'),
     loreBody: role('lore-body'),
+    loreAside: role('lore-aside'),
     closeLoreBtn: q('#close-lore-btn'),
   };
 
   /** Each stroke shows itself for a moment when its value moves, and stays while it is low. */
   const strokes = Object.fromEntries(
-    ['health', 'stamina', 'sanity', 'battery', 'blade'].map((key) => {
+    ['health', 'stamina', 'sanity', 'blade'].map((key) => {
       const el = role(key);
       return [key, { el, fill: el.querySelector('u'), value: -1, shown: null, hold: 0, low: null }];
     })
@@ -211,25 +216,11 @@ export function createUI(rootEl, eventBus, actions = {}) {
     if (value < low !== s.low) s.el.classList.toggle('is-low', (s.low = value < low));
   }
 
-  function mark(el, lines, options) {
-    el.querySelector('canvas')?.remove();
-    const wide = Math.max(...lines.map((l) => l.length));
-    const size = Math.min(window.innerHeight * 0.15, (window.innerWidth * 0.86) / (wide * 0.92));
-    el.appendChild(carve(lines, size, options));
-  }
-  function drawMarks() {
-    mark(refs.titleMark, ['ECOS', 'DO VAZIO'], { seed: 12, tone: BONE });
-    mark(refs.pauseMark, ['PARADO'], { seed: 5, tone: BONE });
-    if (cache.endSignature) mark(refs.endMark, cache.endLines, { seed: 9, tone: cache.endTone });
-  }
-
   // Cached render snapshots to avoid redundant DOM mutations
   const cache = {
     screen: '', muted: null, quality: '', shards: -1, fps: -1, pulseReady: null, blade: -1,
-    promptText: '', loreKey: '', endSignature: '', endLines: [], endTone: BONE, behind: null, portal: null,
+    promptText: '', loreKey: '', endSignature: '', behind: null, portal: null, task: '', charge: -1, lamp: null,
   };
-  drawMarks();
-  window.addEventListener('resize', drawMarks);
 
   // Toast lifecycle stack driven smoothly by update(dt, state)
   const activeToasts = [];
@@ -310,9 +301,6 @@ export function createUI(rootEl, eventBus, actions = {}) {
         cache.endSignature = sig;
         const won = screen === 'victory';
         const found = prog.shardsCollected ?? 0;
-        cache.endLines = won ? ['VOCÊ', 'SAIU'] : ['VOCÊ', 'MORREU'];
-        cache.endTone = won ? BONE : RED;
-        mark(refs.endMark, cache.endLines, { seed: 9, tone: cache.endTone });
         refs.endOverlay.classList.toggle('is-gameover', !won);
         refs.endTitle.textContent = won ? 'Você saiu' : 'Você morreu';
         refs.endMessage.textContent = won ? VICTORY_TEXT : state.deathReason || DEFAULT_DEATH;
@@ -360,8 +348,16 @@ export function createUI(rootEl, eventBus, actions = {}) {
       if (open) {
         refs.loreTitle.textContent = lore.title || '';
         refs.loreBody.textContent = lore.body || '';
-        const box = refs.page.parentElement.getBoundingClientRect();
-        notebookPage(refs.page, refs.page.parentElement.offsetWidth || box.width, refs.page.parentElement.offsetHeight || box.height, (lore.body || '').length);
+        const sheet = refs.page.parentElement;
+        const poster = Boolean(lore.poster);
+        sheet.classList.toggle('page--poster', poster);
+        refs.loreAside.textContent = lore.aside || '';
+        if (poster) {
+          const art = missingPoster(760);
+          refs.page.width = art.width;
+          refs.page.height = art.height;
+          refs.page.getContext('2d').drawImage(art, 0, 0);
+        } else notebookPage(refs.page, sheet.offsetWidth || 480, sheet.offsetHeight || 320, (lore.body || '').length);
       }
     }
 
@@ -389,7 +385,14 @@ export function createUI(rootEl, eventBus, actions = {}) {
     const shards = Math.max(0, Math.min(CONFIG.TOTAL_SHARDS, progression.shardsCollected ?? 0));
     if (cache.shards !== shards) {
       cache.shards = shards;
-      tally(refs.tally, shards, CONFIG.TOTAL_SHARDS, BONE);
+      refs.count.textContent = shards ? `${shards} de ${CONFIG.TOTAL_SHARDS}` : '';
+    }
+
+    const task = progression.portalOpen ? 'Corra pro arco' : inventory.hasFlashlight || shards ? 'Ache os dez pedaços do arco' : 'Entre no casebre';
+    if (cache.task !== task) {
+      cache.task = task;
+      refs.task.textContent = task;
+      refs.pauseTask.textContent = task;
     }
 
     // A single notch slides along the top edge towards the nearest piece (or the arch)
@@ -421,8 +424,13 @@ export function createUI(rootEl, eventBus, actions = {}) {
     setStroke(strokes.stamina, clamp01((player.stamina ?? 100) / (player.maxStamina || 100)), safeDt, { low: 0.35, hold: 0.7 });
     setStroke(strokes.sanity, sanityNorm, safeDt, { low: 0.45, hold: 2.5, step: 0.02 });
     const lamp = Boolean(inventory.hasFlashlight);
-    const charge = clamp01((inventory.battery ?? 0) / CONFIG.FLASHLIGHT_MAX_BATTERY);
-    setStroke(strokes.battery, lamp ? charge : 1, safeDt, { low: 0.25, hold: 2.5, step: 0.1 });
+    if (cache.lamp !== lamp) refs.battery.classList.toggle('is-hidden', !(cache.lamp = lamp));
+    const charge = Math.ceil(clamp01((inventory.battery ?? 0) / CONFIG.FLASHLIGHT_MAX_BATTERY) * 20) / 20;
+    if (cache.charge !== charge) {
+      cache.charge = charge;
+      refs.charge.style.transform = `scaleX(${charge})`;
+      refs.battery.classList.toggle('is-low', charge < 0.25);
+    }
     const blade = inventory.hasWeapon ? clamp01((inventory.weaponDurability ?? 0) / CONFIG.WEAPON_MAX_DURABILITY) : 1;
     setStroke(strokes.blade, blade, safeDt, { low: 0.21, hold: 3 });
 
@@ -430,9 +438,12 @@ export function createUI(rootEl, eventBus, actions = {}) {
     const promptStr = lore ? '' : extractPromptText(progression.activePrompt);
     if (cache.promptText !== promptStr) {
       cache.promptText = promptStr;
-      refs.prompt.classList.toggle('is-hidden', promptStr === '');
+      refs.prompt.classList.toggle('is-ready', promptStr !== '');
       refs.reticle.classList.toggle('is-interactive', promptStr !== '');
-      refs.promptText.textContent = promptStr;
+      if (promptStr) {
+        refs.promptText.textContent = promptStr;
+        refs.promptVerb.textContent = promptStr.split(' ')[0];
+      }
     }
   }
 
@@ -484,7 +495,6 @@ export function createUI(rootEl, eventBus, actions = {}) {
       off();
     }
     unsubscribers.length = 0;
-    window.removeEventListener('resize', drawMarks);
     clearToasts();
     rootEl.innerHTML = '';
   }

@@ -5,10 +5,12 @@ import { clamp, lerp, smoothstep, mulberry32, fbm } from './noise.js';
 import { createBaker } from '../render/bake.js';
 import { bakeSurfaces, surfaceMaterial } from '../render/surfaces.js';
 import { atmo, patchFog, MOON_DIR } from '../render/atmosphere.js';
-import { merge, tint, place, roughBox, boxUV, displace } from '../render/geo.js';
-import { createTerrain, getHeightAt, visualHeight, trailDistance } from './terrain.js';
+import { merge, tint, tube, place, roughBox, boxUV, displace } from '../render/geo.js';
+import { createTerrain, getHeightAt, trailDistance, trailPoints } from './terrain.js';
 import { createSky } from './sky.js';
-import { createForest, createGroundCover, createScatter, deadTree, boulder, fallenLog } from './vegetation.js';
+import { createForest, createProps, createBushes, createGroundCover, sheetOnTrunk, treeRadius, pieceCount, pieceSize, TREE_KINDS, SAPLING_KINDS } from './vegetation.js';
+import { createLamps } from './lamps.js';
+import { missingPoster } from '../ui/paper.js';
 import { createBatch } from './batch.js';
 import { buildCabin } from './cabin.js';
 import { buildLandmarks } from './landmarks.js';
@@ -125,12 +127,12 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
   // 1. Light and air
   // -------------------------------------------------------------------------
   const PHASE = {
-    fog: [new THREE.Color(0.0078, 0.0125, 0.0155), new THREE.Color(0.0330, 0.0170, 0.0140), new THREE.Color(0.0420, 0.0100, 0.0070), new THREE.Color(0.0240, 0.0035, 0.0070)],
-    moon: [new THREE.Color(0.66, 0.86, 0.96), new THREE.Color(1.0, 0.70, 0.48), new THREE.Color(1.0, 0.40, 0.26)],
-    sky: [new THREE.Color(0.090, 0.130, 0.165), new THREE.Color(0.260, 0.080, 0.070)],
-    ground: [new THREE.Color(0.022, 0.026, 0.022), new THREE.Color(0.090, 0.025, 0.012)],
+    fog: [new THREE.Color(0.0020, 0.0021, 0.0027), new THREE.Color(0.0085, 0.0034, 0.0022), new THREE.Color(0.0150, 0.0034, 0.0020), new THREE.Color(0.0120, 0.0016, 0.0022)],
+    moon: [new THREE.Color(0.62, 0.74, 1.0), new THREE.Color(1.0, 0.60, 0.40), new THREE.Color(1.0, 0.32, 0.20)],
+    sky: [new THREE.Color(0.030, 0.034, 0.046), new THREE.Color(0.110, 0.030, 0.022)],
+    ground: [new THREE.Color(0.012, 0.010, 0.008), new THREE.Color(0.045, 0.011, 0.006)],
   };
-  const FOG_BASE = 0.0150;
+  const FOG_BASE = 0.030;
   scene.fog = new THREE.FogExp2(0x000000, FOG_BASE);
   scene.fog.color.copy(PHASE.fog[0]);
 
@@ -139,15 +141,11 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
   hemiLight.groundColor.copy(PHASE.ground[0]);
   scene.add(hemiLight);
 
-  const MOON_POWER = 1.75;
+  // Overcast night: barely enough to separate trunks from sky, and never any shadow
+  const MOON_POWER = 0.05;
   const moonLight = new THREE.DirectionalLight(0xffffff, MOON_POWER);
   moonLight.color.copy(PHASE.moon[0]);
-  moonLight.castShadow = true;
-  moonLight.shadow.mapSize.set(2048, 2048);
-  const SH = 42;
-  Object.assign(moonLight.shadow.camera, { left: -SH, right: SH, top: SH, bottom: -SH, near: 5, far: 220 });
-  moonLight.shadow.bias = -0.0006;
-  moonLight.shadow.normalBias = 0.05;
+  moonLight.position.copy(MOON_DIR).multiplyScalar(110);
   scene.add(moonLight, moonLight.target);
 
   worldGroup.add(createSky(scene.fog));
@@ -190,25 +188,29 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
     fixedColliders.push({ type: 'cylinder', x, z, r: 0.42 });
     return { x, y, z, yaw: -ang + Math.PI / 2 };
   });
+  // Torches somebody keeps lighting along the paths
+  const torches = [[-2.5, 24.5], [2.7, 17.6], [-2.4, 0.5], [2.3, -9.5]];
+  for (const [x, z] of trailPoints(23)) {
+    if (CONFIG.LANDMARKS.some((lm) => Math.hypot(x - lm.x, z - lm.z) < 11)) continue;
+    if (torches.some(([a, b]) => Math.hypot(x - a, z - b) < 13)) continue;
+    torches.push([x, z]);
+  }
+  const lamps = createLamps(batch, torches, { x: 2.35, z: 28.2, yaw: Math.PI * 0.93 });
   const { proxy: shadowProxy } = batch.build(worldGroup);
-
-  const porchLight = new THREE.PointLight(0xffc98a, 8, 15, 1.9);
-  porchLight.position.copy(cabin.lantern);
-  const cabinLamp = new THREE.PointLight(0xffcb92, 11, 13, 1.7);
-  cabinLamp.position.copy(cabin.lamp);
-  const hearthLight = new THREE.PointLight(0xff8646, 3.5, 8, 1.8);
-  hearthLight.position.copy(cabin.hearth);
-  // One roaming fill light serves whichever landmark is closest
-  const landmarkLight = new THREE.PointLight(0xffffff, 0, 26, 1.7);
-  worldGroup.add(porchLight, cabinLamp, hearthLight, landmarkLight);
+  lamps.finish(worldGroup);
+  const WARM = new THREE.Color(1.0, 0.60, 0.29);
+  lamps.add(cabin.lantern, WARM, 7, 13, 0.14, 0.6);
+  lamps.add(cabin.lamp, WARM, 8.5, 9, 0.08, 0.35).indoor = true;
+  lamps.add(cabin.hearth, new THREE.Color(1.0, 0.36, 0.11), 4.5, 7, 0.3, 0.35).indoor = true;
+  for (const l of landmarkLights) lamps.add(l, l.color.clone(), l.power * 0.55, 18, 0.10, 0.6);
 
   // -------------------------------------------------------------------------
   // 4. Forest
   // -------------------------------------------------------------------------
   const rng = mulberry32(202612);
   function isClearing(x, z, pad = 0) {
-    if (Math.hypot(x - spawnX, z - spawnZ) < 7.5 + pad) return true;
-    if (Math.abs(x) < 4.6 + pad && z > 3.5 - pad && z < 39 + pad) return true;
+    if (Math.hypot(x - spawnX, z - spawnZ) < 3.2 + pad) return true;
+    if (Math.abs(x) < 2.7 + pad && z > 3.5 - pad && z < 39 + pad) return true;
     if (Math.abs(x - cabinX) < 7.0 + pad && z > cabinZ - 6.5 - pad && z < cabinZ + 8.5 + pad) return true;
     if (Math.abs(x) < 3.6 + pad && z > portalZ - 1 && z < cabinZ - 2) return true;
     if (Math.hypot(x - portalX, z - portalZ) < 12.5 + pad) return true;
@@ -216,9 +218,7 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
     for (const lm of CONFIG.LANDMARKS) if (Math.hypot(x - lm.x, z - lm.z) < 9.0 + pad) return true;
     return false;
   }
-  const leanOf = () => (rng() - 0.5) * 0.09;
   const maxTrees = CONFIG.QUALITY_PRESETS.high.treeCount;
-  const pineData = [];
   const cellSize = 3;
   const taken = new Map();
   const crowded = (x, z, r) => {
@@ -233,98 +233,103 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
     if (!taken.has(k)) taken.set(k, []);
     taken.get(k).push(t);
   };
-  const makeTree = (x, z, y, decor) => {
-    const scale = 0.62 + Math.pow(rng(), 0.8) * 0.72;
-    const v = 0.72 + rng() * 0.5;
-    return {
-      x, y: y - 0.12, z, decor, index: pineData.length, kind: rng() < 0.62 ? 0 : 1,
-      rotY: rng() * Math.PI * 2, leanX: leanOf(), leanZ: leanOf(), scale, tall: 0.9 + rng() * 0.28,
-      r: v * (0.9 + rng() * 0.22), g: v, b: v * (0.86 + rng() * 0.2), colR: 0.30 * scale + 0.06,
+  const treeData = [];
+  const addTree = (x, z, kind = Math.floor(rng() * TREE_KINDS), rotY = rng() * 6.283) => {
+    const scale = 0.72 + Math.pow(rng(), 1.4) * 0.62;
+    const lean = rng() < 0.12 ? 0.22 : 0.07;
+    const t = {
+      x, y: getHeightAt(x, z) - 0.10, z, kind, rotY, rx: (rng() - 0.5) * lean, rz: (rng() - 0.5) * lean,
+      sx: scale, sz: scale, sy: scale * (0.92 + rng() * 0.2), tone: 0.62 + rng() * 0.55, colR: treeRadius(kind) * scale + 0.04,
     };
-  };
-  let guard = 0;
-  while (pineData.length < maxTrees && guard++ < maxTrees * 14) {
-    const x = (rng() * 2 - 1) * 122;
-    const z = (rng() * 2 - 1) * 122;
-    if (isClearing(x, z)) continue;
-    // Groves and glades instead of an even sprinkle
-    const grove = fbm(x * 0.045, z * 0.045, 2, 2, 0.5, 321);
-    if (rng() > smoothstep(-0.42, 0.22, grove) * 0.9 + 0.1) continue;
-    const y = getHeightAt(x, z);
-    if (y > 5.5 || crowded(x, z, 1.7)) continue;
-    const t = makeTree(x, z, y, false);
-    pineData.push(t);
+    treeData.push(t);
     claim(t);
+    return t;
+  };
+  // Pairs that frame the first steps, then a wall of trunks hugging every path
+  const POSTER = { x: 4.0, z: 22.4 };
+  const posterTree = addTree(POSTER.x, POSTER.z, 1, 2.2);
+  for (const [x, z, k] of [[-4.6, 27.6, 0], [-5.3, 21.8, 4], [5.6, 26.0, 3], [-5.0, 34.5, 2], [5.2, 35.8, 0], [-2.2, 40.2, 4], [2.9, 41.0, 1]]) addTree(x, z, k);
+  let guard = 0;
+  while (treeData.length < maxTrees && guard++ < maxTrees * 16) {
+    const x = (rng() * 2 - 1) * 133;
+    const z = (rng() * 2 - 1) * 133;
+    if (isClearing(x, z)) continue;
+    const near = trailDistance(x, z);
+    const home = Math.min(near, Math.abs(Math.hypot(x, z - 6) - 14));
+    if (rng() > (home < 16 ? 1 : home < 34 ? 0.62 : 0.34)) continue;
+    if (getHeightAt(x, z) > 12 || crowded(x, z, 1.35 + rng() * 1.1)) continue;
+    addTree(x, z);
   }
-  const playable = pineData.length;
-  // Unreachable treeline climbing the surrounding ridges
-  for (let i = 0; i < 900; i++) {
-    const a = rng() * Math.PI * 2;
-    const r = 116 + Math.pow(rng(), 0.8) * 88;
-    const x = Math.cos(a) * r;
-    const z = Math.sin(a) * r;
-    if (Math.max(Math.abs(x), Math.abs(z)) < 124) continue;
-    pineData.push({ ...makeTree(x, z, visualHeight(x, z) - 0.4, true), scale: 0.95 + rng() * 0.7 });
-  }
-  const forest = createForest(renderer, worldGroup, pineData);
-  const cover = createGroundCover(worldGroup, ground, forest.atlas);
+  // Low quality drops the trees furthest from where anyone walks
+  treeData.sort((a, b) => trailDistance(a.x, a.z) - trailDistance(b.x, b.z));
 
-  const scatterSpots = (count, tries, pad, make) => {
+  const spots = (count, tries, pad, gap, make) => {
     const out = [];
     for (let i = 0; i < tries && out.length < count; i++) {
-      const x = (rng() * 2 - 1) * 118;
-      const z = (rng() * 2 - 1) * 118;
-      if (isClearing(x, z, pad) || crowded(x, z, 1.5)) continue;
-      const t = make(x, z, getHeightAt(x, z));
-      out.push(t);
-      claim(t);
+      const x = (rng() * 2 - 1) * 124;
+      const z = (rng() * 2 - 1) * 124;
+      const far = trailDistance(x, z);
+      if (isClearing(x, z, pad) || crowded(x, z, gap) || rng() > (far < 9 ? 1 : 0.3)) continue;
+      out.push(make(x, z, getHeightAt(x, z)));
     }
     return out;
   };
-  const deadData = scatterSpots(90, 1200, 0.6, (x, z, y) => {
-    const scale = 0.8 + rng() * 0.7;
-    return { x, y: y - 0.1, z, rotY: rng() * 6.283, rx: (rng() - 0.5) * 0.12, rz: (rng() - 0.5) * 0.12, scale, colR: 0.32 * scale };
+  const pick = (group) => Math.floor(rng() * pieceCount(group));
+  const saplingData = spots(1500, 20000, -0.4, 0.5, (x, z, y) => ({
+    x, y, z, kind: Math.floor(rng() * SAPLING_KINDS), rotY: rng() * 6.283, rx: (rng() - 0.5) * 0.35, rz: (rng() - 0.5) * 0.35, scale: 0.6 + rng() * 0.7, tone: 0.7 + rng() * 0.6,
+  }));
+  const forest = createForest(worldGroup, treeData, saplingData);
+  const cover = createGroundCover(renderer, worldGroup, ground);
+
+  const rockData = spots(CONFIG.QUALITY_PRESETS.high.rockCount, 9000, 0.1, 1.0, (x, z, y) => {
+    const piece = pick('rock');
+    const scale = 0.18 + Math.pow(rng(), 2.2) * 0.62;
+    const s = pieceSize('rock', piece);
+    const t = { group: 'rock', piece, x, y: y - s[1] * scale * (0.12 + rng() * 0.18), z, rotY: rng() * 6.283, rx: (rng() - 0.5) * 0.3, rz: (rng() - 0.5) * 0.3, scale, tone: 0.5 + rng() * 0.35, colR: Math.min(s[0], s[2]) * 0.5 * scale };
+    claim(t);
+    return t;
   });
-  const logData = scatterSpots(70, 1200, 2.2, (x, z, y) => {
-    const scale = 0.7 + rng() * 0.6;
+  const stumpData = spots(70, 2500, 0.8, 1.6, (x, z, y) => {
+    const scale = 0.8 + rng() * 0.6;
+    const t = { group: 'stump', piece: pick('stump'), x, y: y - 0.07, z, rotY: rng() * 6.283, scale, sy: scale * (1.1 + rng() * 0.6), tone: 0.55 + rng() * 0.3, colR: 0.42 * scale };
+    t.sx = t.sz = scale;
+    claim(t);
+    return t;
+  });
+  const slopeAlong = (x, z, yaw, l) => Math.atan2(getHeightAt(x + Math.cos(yaw) * l, z - Math.sin(yaw) * l) - getHeightAt(x - Math.cos(yaw) * l, z + Math.sin(yaw) * l), l * 2);
+  const logData = spots(130, 3500, 1.2, 1.4, (x, z, y) => {
+    const scale = 0.9 + rng() * 0.8;
     const rotY = rng() * 6.283;
-    const slope = Math.atan2(getHeightAt(x + Math.cos(rotY) * 2.4, z - Math.sin(rotY) * 2.4) - getHeightAt(x - Math.cos(rotY) * 2.4, z + Math.sin(rotY) * 2.4), 4.8);
-    return { x, y: y + 0.17 * scale, z, rotY, rz: slope, scale };
+    const piece = pick('log');
+    return { group: 'log', piece, x, y: y - 0.05, z, rotY, rz: slopeAlong(x, z, rotY, 1.6), scale, tone: 0.65 + rng() * 0.4, half: pieceSize('log', piece)[0] * 0.5 * scale };
   });
-  const rockData = scatterSpots(CONFIG.QUALITY_PRESETS.high.rockCount, 5000, 0.4, (x, z, y) => {
-    const s = 0.28 + Math.pow(rng(), 2.4) * 1.75;
-    const sx = s * (0.8 + rng() * 0.6);
-    const sz = s * (0.8 + rng() * 0.6);
-    const sy = s * (0.6 + rng() * 0.6);
-    return { x, y: y + sy * 0.12, z, rotY: rng() * 6.283, sx, sy, sz, colR: Math.max(sx, sz) * 0.86 };
+  const litterData = spots(1500, 16000, -1.6, 0.3, (x, z, y) => {
+    const chip = rng() < 0.42;
+    const scale = chip ? 0.8 + rng() * 0.9 : 0.9 + Math.pow(rng(), 1.5) * 1.6;
+    return { group: chip ? 'chip' : 'branch', piece: pick(chip ? 'chip' : 'branch'), x, y: y - (chip ? 0.005 : 0.03 * scale), z, rotY: rng() * 6.283, rz: (rng() - 0.5) * 0.5, rx: (rng() - 0.5) * 0.12, scale, tone: 0.9 + rng() * 0.7 };
   });
-  createScatter(worldGroup, deadTree(5), surfaceMaterial('deadwood', { normal: 1.1 }), deadData);
-  const logMesh = createScatter(worldGroup, fallenLog(3), surfaceMaterial('bark', { normal: 1.1, color: 0xb8b0a4 }), logData);
-  const rockMesh = createScatter(worldGroup, boulder(9), surfaceMaterial('rock', { triplanar: 0.45, space: 'world', normal: 1.1 }), rockData);
+  const props = createProps(worldGroup, [...rockData, ...stumpData, ...logData, ...litterData]);
+  const bushes = createBushes(worldGroup, spots(900, 12000, -0.9, 0.45, (x, z, y) => {
+    const r = rng();
+    const group = r < 0.40 ? 'bush' : r < 0.62 ? 'scrub' : 'nettle';
+    const scale = { bush: 4.5 + rng() * 4.5, scrub: 0.45 + rng() * 0.5, nettle: 2.6 + rng() * 2.4 }[group];
+    return { group, piece: pick(group), x, y: y - 0.02, z, rotY: rng() * 6.283, scale, tone: 0.45 + rng() * 0.5 };
+  }));
   for (const t of logData) {
-    for (const k of [-2.1, -0.7, 0.7, 2.1]) {
-      fixedColliders.push({ type: 'cylinder', x: t.x + Math.cos(t.rotY) * k * t.scale, z: t.z - Math.sin(t.rotY) * k * t.scale, r: 0.36 * t.scale });
-    }
+    for (let k = -t.half * 0.8; k <= t.half * 0.8; k += 0.7) fixedColliders.push({ type: 'cylinder', x: t.x + Math.cos(t.rotY) * k, z: t.z - Math.sin(t.rotY) * k, r: 0.24 });
   }
+  for (const t of stumpData) fixedColliders.push({ type: 'cylinder', x: t.x, z: t.z, r: t.colR });
 
   const ruins = createRuins(worldGroup);
 
   // Shadow passes see one merged proxy for all static props, never the visible batches
-  const spotOnlyHidden = [];
-  const wrapShadow = (light, onlyNear) => {
+  const wrapShadow = (light) => {
     const base = light.shadow.updateMatrices.bind(light.shadow);
     light.shadow.updateMatrices = (...args) => {
       shadowProxy.visible = true;
-      for (const m of spotOnlyHidden) m.castShadow = !onlyNear;
       return base(...args);
     };
   };
-  wrapShadow(moonLight, false);
-  logMesh.castShadow = false; // low and flat: ambient occlusion grounds it for free
-  spotOnlyHidden.push(rockMesh);
-  worldGroup.traverse((m) => {
-    if (m.isInstancedMesh && m.castShadow && m.userData.lod === 'mid') spotOnlyHidden.push(m);
-  });
 
   // -------------------------------------------------------------------------
   // 5. Interactables
@@ -395,6 +400,24 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
   });
   worldGroup.add(noteInst);
 
+  // The sheet nailed to the first big tree, turned to whoever comes up from the lamp post
+  {
+    const yaw = Math.atan2(0.4 - posterTree.x, 28 - posterTree.z);
+    const sheet = sheetOnTrunk(posterTree, yaw, 1.72, 0.44, 0.60);
+    const map = new THREE.CanvasTexture(missingPoster(512));
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.anisotropy = 8;
+    const paper = new THREE.Mesh(sheet, new THREE.MeshStandardMaterial({ map, color: 0x9c958a, roughness: 0.94, alphaTest: 0.5, side: THREE.DoubleSide }));
+    const y = getHeightAt(posterTree.x, posterTree.z) + 1.62;
+    const R = posterTree.colR;
+    paper.receiveShadow = true;
+    worldGroup.add(paper);
+    interactables.push({
+      id: 'poster', type: 'lore', label: 'Ler o cartaz', x: posterTree.x + Math.sin(yaw) * R, y, z: posterTree.z + Math.cos(yaw) * R, collected: false, mesh: paper,
+      loreTitle: 'Desaparecido', loreBody: 'Dirceu, 41 anos. Visto no poste do fim da estrada, dia 3 de agosto.', poster: true, aside: 'É o poste onde eu acordei. Alguém riscou os olhos dele.',
+    });
+  }
+
   // Whetstones and batteries rest on the ground; a faint glint marks them
   const whetLandmarks = [0, 2, 4, 6, 8, 9];
   const batLandmarks = [1, 3, 5, 7, 8, 9];
@@ -443,74 +466,30 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
   });
   worldGroup.add(whetInst, batteryInst);
 
-  // Artifact shards: a splintered crystal with orbiting slivers
-  const shardGeo = parts([crystal(0.15, 0.62, 3, 0), ...[0, 1, 2, 3].map((i) => {
-    const a = (i / 4) * Math.PI * 2;
-    return place(crystal(0.018 + (i % 3) * 0.008, 0.10 + (i % 2) * 0.06, 11 + i, 0), Math.cos(a) * 0.33, Math.sin(i * 2.1) * 0.24, Math.sin(a) * 0.33, 0.3 * i, 0, 0.35);
-  })]);
-  const shardUniforms = { uTime: atmo.uTime, uTint: { value: new THREE.Color() } };
-  const shardMat = new THREE.ShaderMaterial({
-    uniforms: shardUniforms,
-    vertexShader: /* glsl */ `
-      varying vec3 vN; varying vec3 vV; varying vec3 vL;
-      void main() {
-        vec4 w = modelMatrix * instanceMatrix * vec4(position, 1.0);
-        vN = mat3(modelMatrix) * mat3(instanceMatrix) * normal; vV = cameraPosition - w.xyz; vL = position;
-        gl_Position = projectionMatrix * viewMatrix * w;
-      }`,
-    fragmentShader: /* glsl */ `
-      varying vec3 vN; varying vec3 vV; varying vec3 vL; uniform float uTime; uniform vec3 uTint;
-      void main() {
-        vec3 n = normalize(vN), v = normalize(vV);
-        float f = pow(1.0 - abs(dot(n, v)), 2.2);
-        vec3 r = reflect(-v, n);
-        float glint = pow(max(dot(r, normalize(vec3(0.2, 0.7, -0.7))), 0.0), 18.0);
-        // Parallax veins of light inside the stone
-        vec3 p = vL * 9.0 - v * 1.3;
-        float vein = pow(0.5 + 0.5 * sin(p.x * 1.7 + sin(p.y * 1.3 + uTime * 0.8) * 2.0 + p.z), 7.0);
-        float pulse = 0.75 + 0.25 * sin(uTime * 1.9 + vL.y * 4.0);
-        vec3 c = uTint * (0.10 + f * 1.5 + vein * 1.1 * pulse) + vec3(1.0) * glint * 0.7;
-        gl_FragColor = vec4(c, 1.0);
-      }`,
-  });
+  // Pieces of the arch: a broken block, tied up and hung from the dark where somebody could find it
+  const HANG = 7;
+  const block = roughBox(0.30, 0.40, 0.21, 0.020, 5, 77);
+  const wrap = (axis) => {
+    const pts = [];
+    for (let i = 0; i <= 20; i++) {
+      const a = (i / 20) * Math.PI * 2;
+      const c = Math.cos(a);
+      const n = Math.sin(a);
+      const k = 1 / Math.pow(Math.pow(Math.abs(c), 5) + Math.pow(Math.abs(n), 5), 1 / 5);
+      pts.push(axis ? [c * k * 0.158, n * k * 0.208, 0.012, 0.007] : [0.01, c * k * 0.208, n * k * 0.114, 0.007]);
+    }
+    return tube(pts, { sides: 5 });
+  };
+  const rope = [];
+  for (let i = 0; i <= 16; i++) rope.push([Math.sin(i * 0.9) * 0.012, 0.20 + (i / 16) * HANG, Math.cos(i * 1.3) * 0.010, 0.0065]);
+  const shardGeo = parts([tint(block, 0xb9b0a2), tint(wrap(true), 0x5a1710), tint(wrap(false), 0x5a1710), tint(tube(rope, { sides: 5 }), 0x5a1710)]);
+  const shardMat = surfaceMaterial('rock', { triplanar: 1.5, normal: 1.3, vertexColors: true });
   const shardCrystalInst = new THREE.InstancedMesh(shardGeo, shardMat, CONFIG.LANDMARKS.length);
   shardCrystalInst.frustumCulled = false;
 
-  // Pale column of light above every uncollected shard, readable through the trees
-  const beamGeo = new THREE.PlaneGeometry(1, 34, 1, 1);
-  beamGeo.translate(0, 17, 0);
-  const beaconInst = new THREE.InstancedMesh(
-    beamGeo,
-    new THREE.ShaderMaterial({
-      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, uniforms: shardUniforms,
-      vertexShader: /* glsl */ `
-        varying vec2 vUv; varying float vD;
-        void main() {
-          vUv = uv;
-          vec3 c = instanceMatrix[3].xyz; vec3 to = cameraPosition - c; vD = length(to.xz);
-          vec3 r = normalize(vec3(to.z, 0.0, -to.x));
-          float s = length(instanceMatrix[0].xyz);
-          vec3 w = c + (r * position.x * (1.1 + vD * 0.012) + vec3(0.0, position.y, 0.0)) * s;
-          gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
-        }`,
-      fragmentShader: /* glsl */ `
-        varying vec2 vUv; varying float vD; uniform float uTime; uniform vec3 uTint;
-        void main() {
-          float x = abs(vUv.x - 0.5) * 2.0;
-          float a = exp(-x * x * 14.0) * 0.35 + exp(-x * x * 160.0) * 0.45;
-          a *= pow(1.0 - vUv.y, 1.7) * smoothstep(0.0, 0.03, vUv.y) * (0.8 + 0.2 * sin(uTime * 1.6 + vUv.y * 11.0));
-          a *= smoothstep(4.0, 16.0, vD) * exp(-vD * 0.0075);
-          gl_FragColor = vec4(mix(vec3(dot(uTint, vec3(0.333))), uTint, 0.25) * a * 0.085, 1.0);
-        }`,
-    }),
-    CONFIG.LANDMARKS.length
-  );
-  beaconInst.frustumCulled = false;
-
   CONFIG.LANDMARKS.forEach((lm, i) => {
     const gy = getHeightAt(lm.x, lm.z);
-    setInst(beaconInst, i, lm.x, gy + 1.2, lm.z);
-    setInst(shardCrystalInst, i, lm.x, gy + 1.85, lm.z);
+    setInst(shardCrystalInst, i, lm.x, gy + 1.6, lm.z);
     const rec = {
       id: lm.id, type: 'shard', label: 'Arrancar o pedaço', shardName: lm.name, landmarkIndex: i,
       x: lm.x, y: gy + 1.85, z: lm.z, baseY: gy + 1.85, collected: false, mesh: new THREE.Object3D(),
@@ -518,36 +497,27 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
     interactables.push(rec);
     shardRecords.push(rec);
   });
-  worldGroup.add(shardCrystalInst, beaconInst);
+  worldGroup.add(shardCrystalInst);
 
   const portal = { x: portalX, z: portalZ, mesh: portalFx.mesh, isOpen: false };
 
   // -------------------------------------------------------------------------
   // 6. Quality presets (counts, shadows, colliders updated in place)
   // -------------------------------------------------------------------------
-  function rebuildColliders(trees, rocks) {
+  function rebuildColliders(trees, undergrowth) {
     colliders.length = 0;
     colliders.push(...fixedColliders);
-    for (let i = 0; i < Math.min(trees, playable); i++) colliders.push({ type: 'cylinder', x: pineData[i].x, z: pineData[i].z, r: pineData[i].colR });
-    for (const d of deadData) colliders.push({ type: 'cylinder', x: d.x, z: d.z, r: d.colR });
-    for (let i = 0; i < Math.min(rocks, rockData.length); i++) if (rockData[i].colR > 0.5) colliders.push({ type: 'cylinder', x: rockData[i].x, z: rockData[i].z, r: rockData[i].colR });
+    for (let i = 0; i < trees; i++) colliders.push({ type: 'cylinder', x: treeData[i].x, z: treeData[i].z, r: treeData[i].colR });
+    for (let i = 0; i < saplingData.length * undergrowth; i++) colliders.push({ type: 'cylinder', x: saplingData[i].x, z: saplingData[i].z, r: 0.10 });
+    for (const t of rockData) if (t.colR > 0.3) colliders.push({ type: 'cylinder', x: t.x, z: t.z, r: t.colR * 0.9 });
   }
 
   function setQuality(presetOrKey) {
     const preset = typeof presetOrKey === 'string' ? CONFIG.QUALITY_PRESETS[presetOrKey] || CONFIG.QUALITY_PRESETS.high : presetOrKey || CONFIG.QUALITY_PRESETS.high;
-    const trees = Math.min(preset.treeCount, playable);
-    const rocks = Math.min(preset.rockCount, rockData.length);
-    forest.setLimit(trees);
-    rockMesh.count = rocks;
+    const trees = Math.min(preset.treeCount, treeData.length);
+    forest.setLimit(trees, preset.groundCover ?? 1);
     cover.setQuality(preset.groundCover ?? 1);
-    moonLight.castShadow = Boolean(preset.shadows);
-    const size = preset.shadowMapSize || 1024;
-    if (moonLight.shadow.mapSize.x !== size) {
-      moonLight.shadow.mapSize.set(size, size);
-      moonLight.shadow.map?.dispose();
-      moonLight.shadow.map = null;
-    }
-    rebuildColliders(trees, rocks);
+    rebuildColliders(trees, preset.groundCover ?? 1);
   }
   setQuality(initialQuality);
 
@@ -562,10 +532,6 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
     tmpMat4.compose(tmpVec.set(0, -100, 0), tmpQuat.identity(), tmpZeroScale);
     inst.setMatrixAt(index, tmpMat4);
     inst.instanceMatrix.needsUpdate = true;
-  }
-
-  function hideBeaconAt(index) {
-    hideInstanceAt(beaconInst, index);
   }
 
   function isInsideCabin(x, z) {
@@ -586,7 +552,7 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
         }
       }
       if (state && state.progression) {
-        state.progression.activeLore = { title: item.loreTitle, body: item.loreBody };
+        state.progression.activeLore = { title: item.loreTitle, body: item.loreBody, poster: item.poster, aside: item.aside };
       }
       eventBus?.emit?.('lore:open', { id: item.id, title: item.loreTitle, body: item.loreBody });
       return { ok: true, message: item.loreTitle, tone: 'lore', kind: 'lore' };
@@ -676,7 +642,6 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
       item.collected = true;
       item.mesh.visible = false;
       hideInstanceAt(shardCrystalInst, item.landmarkIndex);
-      hideBeaconAt(item.landmarkIndex);
       portalFx.setLit(item.landmarkIndex, true);
 
       let collectedCount = 0;
@@ -791,9 +756,8 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
     for (const b of batteryRecords) setInst(batteryInst, b.instanceIndex, b.x, b.y, b.z, b.rotY);
     for (const s of shardRecords) {
       setInst(shardCrystalInst, s.landmarkIndex, s.x, s.baseY, s.z);
-      setInst(beaconInst, s.landmarkIndex, s.x, s.baseY - 0.65, s.z);
     }
-    for (const m of [whetInst, batteryInst, shardCrystalInst, beaconInst]) m.instanceMatrix.needsUpdate = true;
+    for (const m of [whetInst, batteryInst, shardCrystalInst]) m.instanceMatrix.needsUpdate = true;
     for (let i = 0; i < CONFIG.TOTAL_SHARDS; i++) portalFx.setLit(i, false);
     portal.isOpen = false;
     portalOpenProgress = 0;
@@ -804,16 +768,9 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
   // -------------------------------------------------------------------------
   // 8. Zero-allocation update
   // -------------------------------------------------------------------------
-  const TINT = [new THREE.Color(0.42, 0.72, 1.15), new THREE.Color(1.35, 0.72, 0.26), new THREE.Color(1.35, 0.20, 0.12)];
   const LIGHT_IDLE = new THREE.Color(0x9fb4b0);
   const LIGHT_OPEN = new THREE.Color(0xd3e2da);
   const euler = new THREE.Euler();
-  // Shadow frustum basis, for texel snapping along the light's own axes
-  const sRight = new THREE.Vector3().crossVectors(upAxis, MOON_DIR).normalize();
-  const sUp = new THREE.Vector3().crossVectors(MOON_DIR, sRight).normalize();
-  let lampSlot = -1;
-  let lampMix = 0;
-
   function update(dt, elapsed, state, playerPos) {
     const safeDt = Math.min(Math.max(dt || 0, 0), 0.1);
     const t = elapsed || 0;
@@ -839,57 +796,23 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
     if (playerPos) {
       atmo.uViewer.value.copy(playerPos);
       forest.update(playerPos.x, playerPos.z);
-      if (moonLight.castShadow) {
-        // Bias the frustum toward the moon side, where shadows visible to the player originate
-        const texel = (SH * 2) / moonLight.shadow.mapSize.x;
-        tmpVec.set(playerPos.x, 0, playerPos.z - 6);
-        const u = Math.round(tmpVec.dot(sRight) / texel) * texel - tmpVec.dot(sRight);
-        const v = Math.round(tmpVec.dot(sUp) / texel) * texel - tmpVec.dot(sUp);
-        tmpVec.addScaledVector(sRight, u).addScaledVector(sUp, v);
-        moonLight.target.position.copy(tmpVec);
-        moonLight.position.copy(tmpVec).addScaledVector(MOON_DIR, 110);
-        moonLight.target.updateMatrixWorld();
-      }
-
-      // Fade the shared landmark light toward the closest location
-      let best = -1;
-      let bestD = 46 * 46;
-      for (let i = 0; i < landmarkLights.length; i++) {
-        const l = landmarkLights[i];
-        const d = (l.x - playerPos.x) ** 2 + (l.z - playerPos.z) ** 2;
-        if (d < bestD) {
-          bestD = d;
-          best = i;
-        }
-      }
-      if (best !== lampSlot) {
-        lampMix = Math.max(0, lampMix - safeDt * 2);
-        if (lampMix === 0) {
-          lampSlot = best;
-          if (best >= 0) {
-            landmarkLight.position.set(landmarkLights[best].x, landmarkLights[best].y, landmarkLights[best].z);
-            landmarkLight.color.copy(landmarkLights[best].color);
-          }
-        }
-      } else if (best >= 0) lampMix = Math.min(1, lampMix + safeDt * 0.9);
+      props.update(playerPos.x, playerPos.z);
+      bushes.update(playerPos.x, playerPos.z);
     }
+    lamps.update(safeDt, t, playerPos);
 
-    const flick = Math.sin(t * 7.3) * 0.5 + Math.sin(t * 17.9 + 1.2) * 0.3 + Math.cos(t * 23.1) * 0.2;
-    porchLight.intensity = 8 * (1 + flick * 0.16);
-    cabinLamp.intensity = 11 * (1 + Math.sin(t * 9.1 + 2) * 0.05 + flick * 0.05);
-    hearthLight.intensity = 3.5 * (1 + flick * 0.30);
-    landmarkLight.intensity = lampSlot >= 0 ? landmarkLights[lampSlot].power * lampMix * (1 + flick * 0.12) : 0;
-
-    shardUniforms.uTint.value.copy(TINT[0]).lerp(TINT[1], smoothstep(0.3, 0.78, c)).lerp(TINT[2], end);
     for (let i = 0; i < shardRecords.length; i++) {
       const s = shardRecords[i];
       if (s.collected) continue;
-      tmpQuat.setFromEuler(euler.set(0.08, t * 0.55 + i * 0.7, 0.06));
-      tmpMat4.compose(tmpVec.set(s.x, s.baseY + Math.sin(t * 1.5 + i * 0.9) * 0.07, s.z), tmpQuat, tmpScale);
+      // Swings from the far end of its rope and slowly turns on itself
+      const ax = Math.sin(t * 0.83 + i * 1.9) * 0.012;
+      const az = Math.cos(t * 0.71 + i * 2.7) * 0.012;
+      tmpQuat.setFromEuler(euler.set(ax, i * 1.3 + Math.sin(t * 0.21 + i) * 0.9, az));
+      tmpMat4.compose(tmpVec.set(s.x + az * HANG, s.baseY - 0.25, s.z - ax * HANG), tmpQuat, tmpScale);
       shardCrystalInst.setMatrixAt(s.landmarkIndex, tmpMat4);
     }
     shardCrystalInst.instanceMatrix.needsUpdate = true;
-    shardCrystalInst.visible = beaconInst.visible = !(prog && prog.shardsCollected >= CONFIG.TOTAL_SHARDS);
+    shardCrystalInst.visible = !(prog && prog.shardsCollected >= CONFIG.TOTAL_SHARDS);
 
     const wantOpen = portal.isOpen || (prog && prog.portalOpen) ? 1 : 0;
     if (wantOpen) portal.isOpen = true;
@@ -913,40 +836,16 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
     setQuality,
     reset,
     update,
-    lights: { moon: moonLight, lamp: porchLight },
-    /** Lets the flashlight reuse the static shadow proxy and skip distant trees. */
-    registerSpotShadow: (light) => wrapShadow(light, true),
+    lights: { moon: moonLight, pool: lamps.lights },
+    emitters: lamps.emitters,
+    poster: POSTER,
+    /** Lets the flashlight reuse the static shadow proxy and never draw twice. */
+    registerSpotShadow: wrapShadow,
     /** Call right after rendering so the proxy never reaches the colour pass. */
     afterRender: () => {
       shadowProxy.visible = false;
     },
   };
-}
-
-/** Faceted, slightly broken crystal. */
-function crystal(r, h, seed) {
-  const rng = mulberry32(seed + 5);
-  const g = new THREE.CylinderGeometry(r * 0.72, r, h, 6, 1, true);
-  const p = g.attributes.position;
-  const top = [];
-  for (let i = 0; i < 6; i++) top.push([0.8 + rng() * 0.45, (rng() - 0.5) * h * 0.25]);
-  for (let i = 0; i < p.count; i++) {
-    const k = i % 7 % 6;
-    p.setXYZ(i, p.getX(i) * top[k][0], p.getY(i) + (p.getY(i) > 0 ? top[k][1] : -top[k][1] * 0.6), p.getZ(i) * top[k][0]);
-  }
-  const a = g.toNonIndexed();
-  const verts = Array.from(a.attributes.position.array);
-  const ring = (row) => Array.from({ length: 6 }, (_, i) => [p.getX(row * 7 + i), p.getY(row * 7 + i), p.getZ(row * 7 + i)]);
-  const up = ring(0);
-  const dn = ring(1);
-  for (let i = 0; i < 6; i++) {
-    verts.push(...up[i], ...up[(i + 1) % 6], r * 0.15, h * 0.92, 0);
-    verts.push(...dn[(i + 1) % 6], ...dn[i], -r * 0.1, -h * 0.98, 0);
-  }
-  const out = new THREE.BufferGeometry();
-  out.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
-  out.computeVertexNormals();
-  return out;
 }
 
 function macheteProp() {

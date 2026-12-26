@@ -34,11 +34,12 @@ function loadPlaywright() {
   }
 }
 
-function externalAssets(dir, out = []) {
+/** Media files anywhere but src/assets, where every file is credited. */
+function strayAssets(dir, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (['node_modules', '.git', 'output'].includes(e.name)) continue;
     const full = path.join(dir, e.name);
-    if (e.isDirectory()) externalAssets(full, out);
+    if (['node_modules', '.git', 'output', 'dist'].includes(e.name) || full === path.join(ROOT, 'src', 'assets')) continue;
+    if (e.isDirectory()) strayAssets(full, out);
     else if (ASSET_EXTS.test(e.name)) out.push(path.relative(ROOT, full));
   }
   return out;
@@ -53,6 +54,7 @@ async function openGame(browser, url, tag) {
   const calls = [];
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('request', (r) => /^https?:/.test(r.url()) && new URL(r.url()).host !== new URL(url).host && errors.push(`pedido externo: ${r.url()}`));
   page.on('response', (r) => r.status() >= 400 && errors.push(`${r.status()} ${r.url()}`));
 
   const g = {
@@ -114,7 +116,7 @@ async function checkSound(g, label, cues, extra = () => true) {
   await g.advance(33);
   const a = await g.debug('audio');
   const missing = cues.filter((c) => ![c].flat().some((name) => a.heard[name]));
-  check(label, a.context === 'running' && a.ready >= 40 && missing.length === 0 && extra(a), missing.length ? `faltou: ${missing.join(', ')}` : `${a.ready} sons`);
+  check(label, a.context === 'running' && a.ready >= 40 && a.recorded >= 24 && missing.length === 0 && extra(a), missing.length ? `faltou: ${missing.join(', ')}` : `${a.ready} sons, ${a.recorded} gravados`);
 }
 
 /** Stands south of an item, looks at it and presses E. */
@@ -158,6 +160,12 @@ const SCENARIOS = {
 
     const { interactables } = await g.debug('getWorldInfo');
     const by = Object.fromEntries(interactables.map((i) => [i.id, i]));
+    await g.debug('teleportPlayer', 2.6, 24.4, -0.66, 0);
+    await g.advance(50);
+    await g.press('KeyE');
+    check('Ler o cartaz de desaparecido', (await g.state()).progression.hasActiveLore && (await g.page.isVisible('.page--poster')));
+    await g.press('Escape');
+
     check('Itens do casebre existem', ['flashlight', 'machete', 'note_cabin', 'whetstone_cabin', 'battery_cabin'].every((k) => by[k]));
 
     let r = await pickUp(g, by.flashlight);
@@ -173,7 +181,7 @@ const SCENARIOS = {
     await g.page.click('#close-lore-btn');
     await g.advance(50);
     s = await g.state();
-    check('Reabrir a nota e fechar pelo botão', !s.progression.hasActiveLore && s.stats.notesRead === 1);
+    check('Reabrir a nota e fechar pelo botão', !s.progression.hasActiveLore && s.stats.notesRead === 2);
 
     await g.press('KeyF');
     const off = (await g.state()).inventory.flashlightOn;
@@ -306,8 +314,8 @@ async function main() {
   const only = process.argv.slice(2).filter((a) => SCENARIOS[a]);
   const names = only.length ? only : Object.keys(SCENARIOS);
   fs.mkdirSync(OUT, { recursive: true });
-  const assets = externalAssets(ROOT);
-  check('Nenhum modelo, imagem ou áudio externo', assets.length === 0, assets.join(', '));
+  const stray = strayAssets(ROOT);
+  check('Fotos, modelos e gravações só em src/assets, com créditos', stray.length === 0 && fs.existsSync(path.join(ROOT, 'src/assets/CREDITS.md')), stray.join(', '));
 
   const { chromium } = loadPlaywright();
   const server = await createServer({ root: ROOT, logLevel: 'error', server: { host: '127.0.0.1', port: 4173, strictPort: false, hmr: false, watch: null } });

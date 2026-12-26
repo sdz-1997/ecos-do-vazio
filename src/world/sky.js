@@ -32,8 +32,8 @@ export function createSky(fog) {
         float hell = smoothstep(0.25, 0.7, c), last = smoothstep(0.8, 1.0, c);
         float md = dot(d, MOON_DIR);
 
-        vec3 zen = mix(mix(vec3(0.0035, 0.0070, 0.0165), vec3(0.016, 0.0070, 0.0060), hell), vec3(0.010, 0.002, 0.007), last);
-        vec3 mid = mix(mix(vec3(0.0110, 0.0205, 0.0400), vec3(0.060, 0.0200, 0.0120), hell), vec3(0.050, 0.006, 0.012), last);
+        vec3 zen = mix(mix(vec3(0.0008, 0.0011, 0.0020), vec3(0.0060, 0.0020, 0.0014), hell), vec3(0.0050, 0.0008, 0.0016), last);
+        vec3 mid = mix(mix(vec3(0.0022, 0.0028, 0.0046), vec3(0.0200, 0.0052, 0.0026), hell), vec3(0.0210, 0.0022, 0.0030), last);
         vec3 col = mix(mid, zen, pow(up, 0.55));
 
         // Stars, sparse and varied
@@ -42,7 +42,7 @@ export function createSky(fog) {
         vec2 so = vec2(h2(si + 3.1), h2(si + 7.7)) * 0.6 + 0.2;
         float star = smoothstep(0.10, 0.0, length(fract(sp) - so)) * step(0.90, sr);
         star *= pow(fract(sr * 91.7), 5.0) * (0.7 + 0.3 * sin(uTime * (1.0 + sr * 3.0) + sr * 40.0));
-        col += vec3(0.85, 0.92, 1.0) * star * 0.8 * smoothstep(0.06, 0.4, up) * (1.0 - hell * 0.7);
+        col += vec3(0.85, 0.92, 1.0) * star * 0.05 * smoothstep(0.06, 0.4, up) * (1.0 - hell * 0.7);
 
         // Moon disc
         vec3 R = normalize(cross(vec3(0, 1, 0), MOON_DIR)), U = cross(MOON_DIR, R);
@@ -76,16 +76,16 @@ export function createSky(fog) {
         float thin = 1.0 - smoothstep(cov, cov + 0.42, dl);
         float near = exp(-max(1.0 - md, 0.0) * 13.0);
         vec3 lit = glowCol * (0.030 + 0.55 * near) * (0.22 + 0.95 * thin);
-        vec3 body = mix(vec3(0.0055, 0.0085, 0.0145), vec3(0.018, 0.0050, 0.0045), hell) + lit;
+        vec3 body = mix(vec3(0.0012, 0.0015, 0.0022), vec3(0.0070, 0.0018, 0.0014), hell) + lit * mix(0.07, 0.30, ecl);
 
-        col += surf * disc * mix(1.55, 1.7, ecl);
+        col += surf * disc * mix(0.012, 0.75, ecl);
         float halo = exp(-max(mr - 1.0, 0.0) * 0.75) * 0.14 + exp(-max(mr - 1.0, 0.0) * 0.10) * 0.040;
-        col += glowCol * halo * (1.0 - disc) * step(0.0, md);
+        col += glowCol * halo * mix(0.05, 0.45, ecl) * (1.0 - disc) * step(0.0, md);
         // Burning corona once totality nears
         float an = atan(m.y, m.x);
         float cor = exp(-abs(mr - 1.02) * 7.0) * (0.6 + 0.8 * n2(vec2(an * 3.0, uTime * 0.25)));
         col += vec3(1.8, 0.42, 0.10) * cor * ecl;
-        col = mix(col, body, cloud * 0.90 * smoothstep(0.0, 0.10, up));
+        col = mix(col, body, cloud * 0.97 * smoothstep(0.0, 0.10, up));
 
         // Vertical wound tearing the zenith open in the final phases
         float tear = abs(d.x + (fbm(vec2(d.y * 7.0, 2.0)) - 0.5) * 0.22);

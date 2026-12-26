@@ -28,8 +28,8 @@ export const CONFIG = {
   QUALITY_PRESETS: {
     high: {
       pixelRatio: 1.5,
-      treeCount: 1500,
-      rockCount: 260,
+      treeCount: 3600,
+      rockCount: 520,
       groundCover: 1.0,
       shadows: true,
       shadowMapSize: 2048,
@@ -37,8 +37,8 @@ export const CONFIG = {
     },
     medium: {
       pixelRatio: 1.15,
-      treeCount: 1150,
-      rockCount: 170,
+      treeCount: 2900,
+      rockCount: 520,
       groundCover: 0.6,
       shadows: true,
       shadowMapSize: 1024,
@@ -46,8 +46,8 @@ export const CONFIG = {
     },
     low: {
       pixelRatio: 0.85,
-      treeCount: 800,
-      rockCount: 100,
+      treeCount: 2200,
+      rockCount: 520,
       groundCover: 0.3,
       shadows: false,
       shadowMapSize: 512,

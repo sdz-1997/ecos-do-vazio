@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import binUrl from '../assets/props.bin?url';
+import modelsUrl from '../assets/props.json?url';
 
 /**
  * Photographed surfaces and scanned models (CC0, see src/assets/CREDITS.md).
@@ -46,10 +46,10 @@ export async function loadAssets(onProgress = () => {}) {
     return v;
   };
   const [bin, ...tex] = await Promise.all([
-    fetch(binUrl).then((r) => {
-      if (!r.ok) throw new Error('Não carregou: props.bin');
-      return r.arrayBuffer();
-    }).then(step),
+    fetch(modelsUrl).then((r) => {
+      if (!r.ok) throw new Error('Não carregou: props.json');
+      return r.json();
+    }).then(({ base64 }) => Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)).buffer).then(step),
     ...names.map((n) => image(n).then(step)),
   ]);
   store = { raw: Object.fromEntries(names.map((n, i) => [n, tex[i]])), pieces: unpack(bin) };

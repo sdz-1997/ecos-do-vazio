@@ -60,7 +60,7 @@ src/
     └── hud.js               # Menus, in-game markings, notes, end screens
 tools/
 ├── build-assets.py          # Poly Haven downloads -> src/assets/tex
-├── pack-models.mjs          # Poly Haven scans -> src/assets/props.bin
+├── pack-models.mjs          # Poly Haven scans -> src/assets/props.json
 └── build-audio.py           # Field recordings -> src/assets/audio
 tests/
 └── verify-game.mjs          # `npm test`: three parallel headless Chromium scenarios

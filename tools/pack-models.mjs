@@ -1,4 +1,4 @@
-// Simplifies the scanned models and writes one quantised binary: src/assets/props.bin
+// Simplifies the scanned models and writes one quantised binary (base64 in JSON, so any host serves it): src/assets/props.json
 // Layout: u32 header length, JSON header, then per piece: i16 pos*3, i8 nor*3+pad, u16 uv*2, u16 index.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
 const SRC = process.argv[2] || '/tmp/ecos-src';
-const OUT = path.join(import.meta.dirname, '..', 'src', 'assets', 'props.bin');
+const OUT = path.join(import.meta.dirname, '..', 'src', 'assets', 'props.json');
 const req = createRequire(process.env.MESHOPT_FROM || import.meta.url);
 const { MeshoptSimplifier } = await import(pathToFileURL(req.resolve('meshoptimizer')).href);
 await MeshoptSimplifier.ready;
@@ -153,6 +153,6 @@ const head = Buffer.from(JSON.stringify(pieces));
 const padded = Buffer.concat([head, Buffer.alloc((4 - (head.length % 4)) % 4, 32)]);
 const len = Buffer.alloc(4);
 len.writeUInt32LE(padded.length);
-fs.writeFileSync(OUT, Buffer.concat([len, padded, ...chunks]));
+fs.writeFileSync(OUT, JSON.stringify({ base64: Buffer.concat([len, padded, ...chunks]).toString('base64') }));
 for (const p of pieces) console.log(p.group.padEnd(8), String(p.tris).padStart(6), p.size.join(' x '));
 console.log((fs.statSync(OUT).size / 1024).toFixed(0), 'KB');

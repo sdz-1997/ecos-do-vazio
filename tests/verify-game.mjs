@@ -108,6 +108,15 @@ async function openGame(browser, url, tag) {
   return g;
 }
 
+/** Every sound rendered, the audio clock running, and each named cue actually played. */
+async function checkSound(g, label, cues, extra = () => true) {
+  await g.page.waitForFunction(() => !window.__VOID_DEBUG__.audio().rendering, null, { timeout: 60000 });
+  await g.advance(33);
+  const a = await g.debug('audio');
+  const missing = cues.filter((c) => ![c].flat().some((name) => a.heard[name]));
+  check(label, a.context === 'running' && a.ready >= 40 && missing.length === 0 && extra(a), missing.length ? `faltou: ${missing.join(', ')}` : `${a.ready} sons`);
+}
+
 /** Stands south of an item, looks at it and presses E. */
 async function pickUp(g, item) {
   await g.debug('teleportPlayer', item.x, item.z + 1.05, 0, -0.35);
@@ -124,6 +133,7 @@ const SCENARIOS = {
     check('Tela de título', title.includes('ECOS DO VAZIO') && (await g.state('título')).screen === 'title');
     await g.shot('01-titulo');
 
+    await g.page.waitForFunction(() => !window.__VOID_DEBUG__.audio().rendering, null, { timeout: 90000 });
     await g.start();
     let s = await g.state('início');
     check('Começar leva ao jogo no ponto de partida', s.screen === 'playing' && Math.hypot(s.player.x, s.player.z - 32) < 0.5, `${s.player.x}, ${s.player.z}`);
@@ -175,6 +185,8 @@ const SCENARIOS = {
     await g.state('lanterna e facão');
     await g.shot('04-lanterna-e-facao');
 
+    await checkSound(g, 'Som: passos na terra e na madeira, vento, lareira, papel e interruptor', ['stepDirt', 'stepWood', 'paper', 'switchOff', 'metal'], (a) => a.beds.wind > 0 && a.beds.fire > 0);
+
     await g.press('Escape');
     check('Esc pausa', (await g.state()).screen === 'paused' && (await g.page.isVisible('#resume-btn')));
     await g.shot('05-pausa');
@@ -183,7 +195,18 @@ const SCENARIOS = {
   },
 
   async combate(g) {
+    await g.page.waitForFunction(() => !window.__VOID_DEBUG__.audio().rendering, null, { timeout: 90000 });
     await g.start();
+    const stray = await g.page.evaluate(() => {
+      let far = 0;
+      window.__VOID_DEBUG__.scene.traverse((o) => {
+        if (!o.isSkinnedMesh) return;
+        const p = o.geometry.attributes.position.array;
+        for (let i = 0; i < p.length; i++) far = Math.max(far, Math.abs(p[i]));
+      });
+      return far;
+    });
+    check('Nenhum vértice solto nas criaturas', stray > 0 && stray < 12, `maior distância ${stray.toFixed(1)} m`);
     await g.debug('setWeaponDurability', 5);
     await g.debug('collectShard', 'flashlight', false);
     const lineup = ['slender', 'rake', 'siren', 'smile', 'eyeless'];
@@ -225,6 +248,7 @@ const SCENARIOS = {
     await g.debug('forceDamage', 999);
     s = await g.state('derrota');
     check('Vida zerada leva à tela de derrota', s.screen === 'gameover' && (await g.page.isVisible('#play-again-btn')));
+    await checkSound(g, 'Som: golpe, quebra, afiar, pulso e voz das criaturas', ['swing', 'hit', 'broken', 'sharpen', 'pulse', ['growl', 'scream', 'rasp', 'laugh', 'knife', 'presence', 'siren', 'sirenSpeak']], (a) => a.beds.night === undefined || a.beds.night < 0.02);
     await g.shot('08-derrota');
     await g.page.click('#play-again-btn');
     await g.advance(100);

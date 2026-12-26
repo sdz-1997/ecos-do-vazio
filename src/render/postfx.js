@@ -111,7 +111,7 @@ const SCATTER = /* glsl */ `
       float ring = exp(-back * back / (w * w)) * 0.55;
       for (int e = 1; e <= 3; e++) { float b = back - float(e) * (1.4 + uPulse.z * 0.05); ring += exp(-b * b / (w * w)) * 0.16 / float(e); }
       ring += step(0.0, back) * exp(-back * 0.35) * 0.05;
-      sum += mix(vec3(0.42, 0.70, 1.0), vec3(1.0, 0.55, 0.22), uCorruption) * ring * uPulse.w * smoothstep(1.0, 5.0, dist);
+      sum += mix(vec3(0.62, 0.70, 0.66), vec3(1.0, 0.62, 0.40), uCorruption) * ring * uPulse.w * smoothstep(1.0, 5.0, dist);
     }
     // Nothing right against the lens (hands, blade) should wear a veil of haze
     gl_FragColor = vec4(min(sum, vec3(8.0)) * smoothstep(0.45, 2.2, dist), ao);
@@ -205,22 +205,28 @@ const FINAL = /* glsl */ `
     float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
     col *= mix(sc.a, 1.0, smoothstep(0.35, 1.6, lum));
     col += sc.rgb;
-    col += texture2D(tBloom, uv).rgb * (0.20 + 0.06 * uCorruption);
+    // Halation: strong light bleeds back through the film base as red
+    col += texture2D(tBloom, uv).rgb * vec3(0.20, 0.13, 0.10);
 
     float vig = 1.0 - smoothstep(0.10, 0.62, r2 * (1.0 + 0.6 * uFear)) * (0.62 + 0.25 * uFear);
     col *= vig * uExposure;
     col = mix(col, col * vec3(1.35, 0.35, 0.28), uHurt * smoothstep(0.02, 0.40, r2));
 
     col = agx(col);
-    // Print-film grade: lifted cool shadows, neutral mids, warm shoulder
+    // Pushed night stock: dense blacks, thin colour, moonlight that leans to grey-green
     float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-    vec3 shadowTint = mix(vec3(0.90, 1.0, 1.10), vec3(1.10, 0.95, 0.92), uCorruption);
-    col = pow(max(col, 0.0), vec3(1.30)) * 1.06 * mix(shadowTint, vec3(1.01, 1.0, 0.99), smoothstep(0.05, 0.75, l));
-    col = l + (col - l) * (1.16 - 0.55 * uFear);
+    float sat = mix(0.74, 0.62, smoothstep(0.2, 0.8, uCorruption)) - 0.3 * uFear;
+    vec3 thin = l + (col - l) * sat;
+    vec3 tint = mix(vec3(0.90, 1.02, 0.96), vec3(1.10, 0.96, 0.90), uCorruption);
+    col = pow(max(thin, 0.0), vec3(1.46)) * 1.12 * mix(tint, vec3(1.03, 1.0, 0.93), smoothstep(0.08, 0.6, l));
     col = clamp(agxEotf(col), 0.0, 1.0);
 
-    float g = h12(gl_FragCoord.xy + fract(uTime) * 617.0) - 0.5;
-    col += g * (0.026 + 0.075 * uFear) * (1.0 - l * 0.7);
+    // Grain has a size: clumps about 1/900 of the frame, strongest in the lower mids
+    float cell = max(uRes.y / 900.0, 1.0);
+    vec2 gp = gl_FragCoord.xy / cell + fract(uTime * 0.37) * 911.0;
+    vec2 gi = floor(gp), gf = fract(gp);
+    float g = mix(mix(h12(gi), h12(gi + vec2(1, 0)), gf.x), mix(h12(gi + vec2(0, 1)), h12(gi + vec2(1, 1)), gf.x), gf.y) - 0.5;
+    col += g * (0.055 + 0.05 * uFear) * (0.30 + 1.1 * smoothstep(0.0, 0.22, l)) * (1.0 - 0.75 * smoothstep(0.35, 0.9, l));
     gl_FragColor = vec4(col, 1.0);
   }
 `;

@@ -226,7 +226,7 @@ function initGame() {
 
         safeRequestPointerLock();
         eventBus.emit('game:start', { quality: state.quality });
-        ui.showToast('Encontre o casebre sob o luar.', 'info');
+        ui.showToast('Tem uma casa ali. Com luz acesa.');
       } else if (state.screen === 'paused') {
         resumeGame();
       }
@@ -253,11 +253,19 @@ function initGame() {
       resetRunState();
       safeRequestPointerLock();
       eventBus.emit('game:restart', { quality: state.quality });
-      ui.showToast('A floresta recomeça em silêncio.', 'info');
+      ui.showToast('De novo aqui.');
     } finally {
       isResetting = false;
     }
   }
+
+  // Browsers only allow sound after a gesture: the first one anywhere wakes the forest
+  const wakeAudio = () => {
+    soundEngine.init();
+    soundEngine.setMuted(state.muted);
+  };
+  window.addEventListener('pointerdown', wakeAudio, { once: true });
+  window.addEventListener('keydown', wakeAudio, { once: true });
 
   function toggleMute() {
     state.muted = !state.muted;
@@ -298,53 +306,28 @@ function initGame() {
       ui.showToast(data.message, data.tone || 'info');
       return;
     }
-    switch (data.type) {
-      case 'flashlight':
-        ui.showToast('Lanterna Tática equipada [F]', 'info');
-        break;
-      case 'weapon':
-        ui.showToast(
-          `Facão Enferrujado equipado [Clique] (${CONFIG.WEAPON_MAX_DURABILITY} usos)`,
-          'info'
-        );
-        break;
-      case 'whetstone':
-        ui.showToast(
-          `Facão afiado (+${state.inventory.maxDurability || CONFIG.WEAPON_MAX_DURABILITY} Durabilidade).`,
-          'amber'
-        );
-        break;
-      case 'battery':
-        ui.showToast('Bateria recarregada (+50%).', 'info');
-        break;
-      case 'shard': {
-        const count = data.shardsCollected ?? state.progression.shardsCollected;
-        const name = data.shardName ? `: ${data.shardName}` : '';
-        ui.showToast(
-          `Fragmento coletado${name} (${count}/${CONFIG.TOTAL_SHARDS})`,
-          'amber'
-        );
-        break;
-      }
-      default:
-        if (data.label) {
-          ui.showToast(data.label, 'info');
-        }
-        break;
-    }
+    const left = CONFIG.TOTAL_SHARDS - (data.shardsCollected ?? state.progression.shardsCollected);
+    const line = {
+      flashlight: 'Funciona. F liga e desliga.',
+      weapon: 'Cego, mas serve. Clique pra golpear.',
+      whetstone: 'Pronto. Mais cinco golpes.',
+      battery: 'Pilha.',
+      shard: left === 9 ? 'É um pedaço do arco. Faltam nove. Q mostra o que tem em volta.' : [8, 6, 5, 3, 2].includes(left) ? `Faltam ${['', '', 'dois', 'três', '', 'cinco', 'seis', '', 'oito'][left]}.` : '', // the rest are spoken by void:phase
+    }[data.type];
+    if (line) ui.showToast(line);
   });
 
   onBus('weapon:broken', () => {
-    ui.showToast('Seu facão quebrou! Encontre uma pedra de amolar!', 'danger');
+    ui.showToast('Quebrou. Preciso de uma pedra de amolar.', 'danger');
   });
 
   onBus('void:phase', (data) => {
-    const phaseName = data?.name || state.progression.voidPhaseName;
-    ui.showToast(`Realidade alterada: ${phaseName}`, 'amber');
+    const line = ['', 'O chão está abrindo.', 'Tem coisa caindo do céu. Devagar.', 'Ele sabe que falta um.'][data?.index ?? state.progression.voidPhaseIndex];
+    if (line) ui.showToast(line);
   });
 
   onBus('portal:opened', () => {
-    ui.showToast('Os 10 fragmentos se uniram! Corra para o PORTAL!', 'amber');
+    ui.showToast('O arco acendeu. Corre.', 'danger');
   });
 
   onBus('lore:open', () => {
@@ -485,7 +468,7 @@ function initGame() {
       if (state.player.health <= 0 && state.screen === 'playing') {
         state.player.health = 0;
         if (!state.deathReason) {
-          state.deathReason = 'Capturado pelas sombras da floresta.';
+          state.deathReason = 'Ele chegou antes.';
         }
         state.screen = 'gameover';
         safeExitPointerLock();
@@ -501,7 +484,7 @@ function initGame() {
 
     world.update(dt, simElapsed, state, playerPosVec);
     fxManager.update(dt, simElapsed, state, playerPosVec);
-    soundEngine.update(dt, simElapsed, state);
+    soundEngine.update(dt, simElapsed, state, creatureManager.creatures);
   }
 
   function animate(now) {
@@ -626,6 +609,8 @@ function initGame() {
   };
 
   window.__VOID_DEBUG__ = {
+    /** What the sound engine has rendered and is playing. */
+    audio: () => soundEngine.inspect(),
     /** Stop the realtime loop and dynamic resolution so captures are deterministic. */
     freeze(on = true) {
       frozen = on;

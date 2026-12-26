@@ -240,7 +240,7 @@ export function createViewmodel(camera) {
   rig(leftArmGeometry(), armMat, flashPivot);
 
   // Real Three.js SpotLight mounted forward on camera (no shadow map for 60 FPS)
-  const flashlightSpot = new THREE.SpotLight(0xffe9c2, 0, 52, 0.50, 0.75, 1.05);
+  const flashlightSpot = new THREE.SpotLight(0xffe9c2, 0, 56, 0.50, 0.75, 0.82);
   flashlightSpot.position.set(-0.14, -0.09, -0.3);
   // Always "visible" with zero intensity when off: toggling light visibility would
   // recompile every material in the scene.
@@ -400,7 +400,7 @@ export function createViewmodel(camera) {
     const activeSpot = beamFactor > 0.006;
 
     flashlightSpot.shadow.autoUpdate = activeSpot;
-    flashlightSpot.intensity = activeSpot ? beamFactor * 32 : 0;
+    flashlightSpot.intensity = activeSpot ? beamFactor * 42 : 0;
     beam.value = beamFactor;
     // Light bouncing back from the beam keeps the hands readable in pitch dark
     for (const u of lit) u.uFill.value.setRGB(0.10 + 0.34 * beamFactor, 0.14 + 0.26 * beamFactor, 0.21 + 0.15 * beamFactor);

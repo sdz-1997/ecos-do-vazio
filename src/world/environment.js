@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CONFIG, LORE_NOTES } from '../core/config.js';
+import { CONFIG } from '../core/config.js';
 import { getVoidPhaseForShards } from '../core/state.js';
 import { clamp, lerp, smoothstep, mulberry32, fbm } from './noise.js';
 import { createBaker } from '../render/bake.js';
@@ -15,56 +15,52 @@ import { buildLandmarks } from './landmarks.js';
 import { buildPortal, createRuins } from './portal.js';
 
 // ---------------------------------------------------------------------------
-// World Lore Notes (Portuguese — Revealing THE VOID)
+// Notes. Two people wrote them, and every one says something the player can use.
 // ---------------------------------------------------------------------------
 
 function getLoreEntries() {
-  const cabinFromConfig = LORE_NOTES && LORE_NOTES[0];
   return {
     cabin: {
-      title: cabinFromConfig ? cabinFromConfig.title : 'Bilhete Rasgado — Diário da Cabana',
+      title: 'pra quem acordar aqui',
       body:
-        'Acordei no frio sem lembrar quem me trouxe até esta floresta onde nunca amanhece. ' +
-        'Uma sombra sem rosto me arrastou através do sono e me deixou diante deste casebre. ' +
-        'Deixei a lanterna tática e o facão enferrujado sobre a mesa — use-os com sabedoria. ' +
-        'O arco de pedra ao norte exige dez fragmentos para rasgar este lugar.',
+        'Não foi sonho não. Eu também achei.\n' +
+        'Deixei a lanterna e o facão em cima da mesa. O facão aguenta uns cinco golpes, depois tem que passar na pedra.\n' +
+        'Atrás da casa tem um arco. Faltam dez pedaços nele. Eu achei quatro.\n' +
+        'Não fica esperando amanhecer. Não amanhece.\nDirceu',
     },
     landmarks: [
       {
         landmarkIndex: 1,
         id: 'note_0',
-        title: 'Carta do Vigia — Purgatório das Raízes',
+        title: 'dia 6 ou 7',
         body:
-          'A lua cheia nunca se move neste céu. Nenhum amanhecer chega. ' +
-          'Descobri tarde demais que esta mata não pertence à Terra: ' +
-          'é uma antecâmara onde almas arrancadas vagam enquanto algo antigo escuta cada passo.',
+          'Repara nos grilos. Quando eles param é porque tem coisa perto. Toda vez.\n' +
+          'Se parar, apaga a luz e abaixa. Não corre. O do sorriso vem no barulho do pé.\nDirceu',
       },
       {
         landmarkIndex: 3,
         id: 'note_1',
-        title: 'Pergaminho da Capela Invertida',
+        title: '',
         body:
-          'As colunas de mármore não pertencem à floresta. Quando o terceiro fragmento cai, ' +
-          'o próprio Purgatório racha o chão em brasa. ' +
-          'Estamos suspensos exatamente entre o Céu e o Inferno — no vão que ambos esqueceram.',
+          'Peguei o terceiro e o chão abriu. Fica vermelho lá dentro.\n' +
+          'O alto, o das cornetas, hoje falou com a voz do meu irmão. Meu irmão morreu em 98.\n' +
+          'Não responde ele.\nDirceu',
       },
       {
         landmarkIndex: 5,
         id: 'note_2',
-        title: 'Inscrição do Limiar — THE VOID',
+        title: 'sobre aquela batida',
         body:
-          'Os antigos chamaram este intervalo de O Vazio. ' +
-          'Cada fragmento quebrado dilacera o eclipse lunar e enfraquece a gravidade do mundo. ' +
-          'Quando o sexto selo se romper, as ruínas suspensas vão descer das nuvens.',
+          'Dá pra ver eles atrás das árvores quando a gente solta. Só que depois eu fico um tempo sem lembrar meu nome.\n' +
+          'Se for usar, usa pouco.\nD.',
       },
       {
         landmarkIndex: 7,
         id: 'note_3',
-        title: 'Último Eco — Aviso Final',
+        title: 'Dirceu, se você voltar',
         body:
-          'As criaturas caçam pelo som e recuam perante o pulso de ressonância. ' +
-          'Afie o facão sempre que encontrar uma pedra de amolar e poupe a bateria no escuro. ' +
-          'Ao reunir o décimo fragmento, não olhe para o eclipse — corra direto ao portal!',
+          'Peguei os seus quatro e achei mais três. Se eu não chegar no arco, alguém pega comigo.\n' +
+          'Quando juntar os dez vem tudo de uma vez. Não para pra nada. Corre.\nNeide',
       },
     ],
   };
@@ -129,9 +125,9 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
   // 1. Light and air
   // -------------------------------------------------------------------------
   const PHASE = {
-    fog: [new THREE.Color(0.0072, 0.0138, 0.0255), new THREE.Color(0.0330, 0.0170, 0.0140), new THREE.Color(0.0420, 0.0100, 0.0070), new THREE.Color(0.0240, 0.0035, 0.0070)],
-    moon: [new THREE.Color(0.58, 0.76, 1.0), new THREE.Color(1.0, 0.70, 0.48), new THREE.Color(1.0, 0.40, 0.26)],
-    sky: [new THREE.Color(0.125, 0.195, 0.320), new THREE.Color(0.260, 0.080, 0.070)],
+    fog: [new THREE.Color(0.0078, 0.0125, 0.0155), new THREE.Color(0.0330, 0.0170, 0.0140), new THREE.Color(0.0420, 0.0100, 0.0070), new THREE.Color(0.0240, 0.0035, 0.0070)],
+    moon: [new THREE.Color(0.66, 0.86, 0.96), new THREE.Color(1.0, 0.70, 0.48), new THREE.Color(1.0, 0.40, 0.26)],
+    sky: [new THREE.Color(0.090, 0.130, 0.165), new THREE.Color(0.260, 0.080, 0.070)],
     ground: [new THREE.Color(0.022, 0.026, 0.022), new THREE.Color(0.090, 0.025, 0.012)],
   };
   const FOG_BASE = 0.0150;
@@ -143,7 +139,7 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
   hemiLight.groundColor.copy(PHASE.ground[0]);
   scene.add(hemiLight);
 
-  const MOON_POWER = 2.1;
+  const MOON_POWER = 1.75;
   const moonLight = new THREE.DirectionalLight(0xffffff, MOON_POWER);
   moonLight.color.copy(PHASE.moon[0]);
   moonLight.castShadow = true;
@@ -196,9 +192,9 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
   });
   const { proxy: shadowProxy } = batch.build(worldGroup);
 
-  const porchLight = new THREE.PointLight(0xffb673, 15, 24, 1.7);
+  const porchLight = new THREE.PointLight(0xffc98a, 8, 15, 1.9);
   porchLight.position.copy(cabin.lantern);
-  const cabinLamp = new THREE.PointLight(0xffc084, 15, 14, 1.6);
+  const cabinLamp = new THREE.PointLight(0xffcb92, 11, 13, 1.7);
   cabinLamp.position.copy(cabin.lamp);
   const hearthLight = new THREE.PointLight(0xff8646, 3.5, 8, 1.8);
   hearthLight.position.copy(cabin.hearth);
@@ -372,8 +368,8 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
   worldGroup.add(flashlightMesh, macheteMesh);
   const pushTool = (id, type, label, mesh) =>
     interactables.push({ id, type, label, x: mesh.position.x, y: mesh.position.y, z: mesh.position.z, collected: false, mesh });
-  pushTool('flashlight', 'flashlight', 'Pegar Lanterna Tática', flashlightMesh);
-  pushTool('machete', 'weapon', 'Pegar Facão Enferrujado', macheteMesh);
+  pushTool('flashlight', 'flashlight', 'Pegar a lanterna', flashlightMesh);
+  pushTool('machete', 'weapon', 'Pegar o facão', macheteMesh);
 
   // Notes
   const page = new THREE.PlaneGeometry(0.24, 0.31, 6, 8);
@@ -392,10 +388,10 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
     noteInst.setMatrixAt(i, tmpMat4.compose(tmpVec.set(x, y, z), tmpQuat, tmpScale));
     interactables.push({ id, type: 'lore', label, instanceIndex: i, x, y, z, collected: false, mesh: new THREE.Object3D(), loreTitle: title, loreBody: body });
   };
-  addNote('note_cabin', 0, 'Ler Bilhete Rasgado', loreData.cabin.title, loreData.cabin.body, cabinX + 0.78, 0.885, cabinZ + cabin.tableZ + 0.12, 0.22, 0);
+  addNote('note_cabin', 0, 'Ler o bilhete', loreData.cabin.title, loreData.cabin.body, cabinX + 0.78, 0.885, cabinZ + cabin.tableZ + 0.12, 0.22, 0);
   noteSpots.forEach((n, i) => {
     const e = loreData.landmarks[i];
-    addNote(e.id, i + 1, `Ler: ${e.title}`, e.title, e.body, n.x, n.y + 0.875, n.z, n.yaw, 0.28);
+    addNote(e.id, i + 1, 'Ler o papel', e.title, e.body, n.x, n.y + 0.875, n.z, n.yaw, 0.28);
   });
   worldGroup.add(noteInst);
 
@@ -427,8 +423,8 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
     interactables.push(rec);
     list.push(rec);
   };
-  const WHET = 'Usar Pedra de Amolar (+5 Durab.)';
-  const BAT = 'Pegar Bateria (+50%)';
+  const WHET = 'Afiar o facão';
+  const BAT = 'Pegar a pilha';
   addPickup(whetInst, whetRecords, { id: 'whetstone_cabin', type: 'whetstone', label: WHET, instanceIndex: 0, x: cabinX + cabin.benchX - 0.12, y: 0.89, z: cabinZ + cabin.benchZ - 0.36, rotY: 0.5 });
   addPickup(batteryInst, batteryRecords, { id: 'battery_cabin', type: 'battery', label: BAT, instanceIndex: 0, x: cabinX + cabin.benchX - 0.14, y: 0.908, z: cabinZ + cabin.benchZ + 0.38, rotY: 0 });
   whetLandmarks.forEach((li, i) => {
@@ -504,7 +500,7 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
           float a = exp(-x * x * 14.0) * 0.35 + exp(-x * x * 160.0) * 0.45;
           a *= pow(1.0 - vUv.y, 1.7) * smoothstep(0.0, 0.03, vUv.y) * (0.8 + 0.2 * sin(uTime * 1.6 + vUv.y * 11.0));
           a *= smoothstep(4.0, 16.0, vD) * exp(-vD * 0.0075);
-          gl_FragColor = vec4(uTint * a * 0.42, 1.0);
+          gl_FragColor = vec4(mix(vec3(dot(uTint, vec3(0.333))), uTint, 0.25) * a * 0.085, 1.0);
         }`,
     }),
     CONFIG.LANDMARKS.length
@@ -516,7 +512,7 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
     setInst(beaconInst, i, lm.x, gy + 1.2, lm.z);
     setInst(shardCrystalInst, i, lm.x, gy + 1.85, lm.z);
     const rec = {
-      id: lm.id, type: 'shard', label: `Coletar Fragmento: ${lm.name}`, shardName: lm.name, landmarkIndex: i,
+      id: lm.id, type: 'shard', label: 'Arrancar o pedaço', shardName: lm.name, landmarkIndex: i,
       x: lm.x, y: gy + 1.85, z: lm.z, baseY: gy + 1.85, collected: false, mesh: new THREE.Object3D(),
     };
     interactables.push(rec);
@@ -809,8 +805,8 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
   // 8. Zero-allocation update
   // -------------------------------------------------------------------------
   const TINT = [new THREE.Color(0.42, 0.72, 1.15), new THREE.Color(1.35, 0.72, 0.26), new THREE.Color(1.35, 0.20, 0.12)];
-  const LIGHT_IDLE = new THREE.Color(0x7fa8e0);
-  const LIGHT_OPEN = new THREE.Color(0xff6a2a);
+  const LIGHT_IDLE = new THREE.Color(0x9fb4b0);
+  const LIGHT_OPEN = new THREE.Color(0xd3e2da);
   const euler = new THREE.Euler();
   // Shadow frustum basis, for texel snapping along the light's own axes
   const sRight = new THREE.Vector3().crossVectors(upAxis, MOON_DIR).normalize();
@@ -879,8 +875,8 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
     }
 
     const flick = Math.sin(t * 7.3) * 0.5 + Math.sin(t * 17.9 + 1.2) * 0.3 + Math.cos(t * 23.1) * 0.2;
-    porchLight.intensity = 15 * (1 + flick * 0.10);
-    cabinLamp.intensity = 15 * (1 + Math.sin(t * 9.1 + 2) * 0.05 + flick * 0.05);
+    porchLight.intensity = 8 * (1 + flick * 0.16);
+    cabinLamp.intensity = 11 * (1 + Math.sin(t * 9.1 + 2) * 0.05 + flick * 0.05);
     hearthLight.intensity = 3.5 * (1 + flick * 0.30);
     landmarkLight.intensity = lampSlot >= 0 ? landmarkLights[lampSlot].power * lampMix * (1 + flick * 0.12) : 0;
 
@@ -899,9 +895,9 @@ export function createWorld(scene, eventBus, initialQuality = 'high', renderer, 
     if (wantOpen) portal.isOpen = true;
     portalOpenProgress = lerp(portalOpenProgress, wantOpen, 1 - Math.exp(-safeDt * 1.8));
     portalFx.uniforms.uOpen.value = portalOpenProgress;
-    portalFx.uniforms.uLit.value = c;
-    portalFx.light.color.copy(LIGHT_IDLE).lerp(LIGHT_OPEN, Math.max(portalOpenProgress, purg * 0.7));
-    portalFx.light.intensity = 0.9 + c * 5 + portalOpenProgress * (30 + Math.sin(t * 3.8) * 4);
+    portalFx.mesh.visible = portalOpenProgress > 0.004;
+    portalFx.light.color.copy(LIGHT_IDLE).lerp(LIGHT_OPEN, portalOpenProgress);
+    portalFx.light.intensity = 0.4 + c * 1.5 + portalOpenProgress * 34;
 
     ruins.update(t, smoothstep(0.46, 0.78, c));
   }

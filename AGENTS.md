@@ -44,13 +44,16 @@ src/
 │   ├── viewmodel.js         # Sculpted hands, flashlight, wearing/breaking machete
 │   └── controller.js        # Input (PointerLock/drag/keys), physics, collision, actions
 ├── audio/
-│   └── soundEngine.js       # Procedural Web Audio API synthesis (wind, drone, SFX)
+│   ├── dsp.js               # Offline synthesis: every sound as sample maths (steps, throats, horn, beds)
+│   ├── render.worker.js     # Renders dsp.js recipes off the main thread at boot
+│   └── soundEngine.js       # 3D mixer, rooms, levels (MIX) and the director (CAST) that cues creatures
 ├── fx/
-│   └── particles.js         # Ambient wisps, ash/embers, pulse wave, hit sparks, trauma
+│   └── particles.js         # Ambient wisps, ash/embers, hit sparks, trauma
 ├── styles/
 │   └── hud.css              # Interface styling (pt-BR)
 └── ui/
-    └── hud.js               # Title, HUD, compass, lore modal, pause & end overlays
+    ├── carving.js           # Knife-cut titles, tally marks, torn notebook page (canvas)
+    └── hud.js               # Menus, in-game markings, notes, end screens
 tests/
 └── verify-game.mjs          # `npm test`: three parallel headless Chromium scenarios
 ```
@@ -67,8 +70,8 @@ Each swarm worker owns **only** its assigned paths and must never edit files own
 | `world` | `src/world/**` | Seeded terrain, moon, forest, cabin, landmarks, portal, interactables |
 | `creatures` | `src/entities/sculpt.js`, `src/entities/models.js`, `src/entities/creatures.js` | Procedural rigs/textures, 13-entity AI, fairness spawn rules, melee/parry |
 | `player-combat` | `src/player/viewmodel.js`, `src/player/controller.js` | FP rig, resilient input, movement/sliding collisions, actions, victory/death |
-| `audio-fx` | `src/audio/soundEngine.js`, `src/fx/particles.js` | Procedural Web Audio engine, particles, ash/embers, Void Pulse wave |
-| `ui-hud` | `src/styles/hud.css`, `src/ui/hud.js` | Editorial dark-horror UI, required DOM IDs, lore modal, toasts, vignettes |
+| `audio-fx` | `src/audio/**`, `src/fx/particles.js` | Offline synthesis, 3D mix, sound direction, particles |
+| `ui-hud` | `src/styles/hud.css`, `src/ui/**` | Menus, in-game markings, notes, required DOM IDs |
 | `integrator` | `src/main.js` | WebGLRenderer, subsystem wiring, fixed-timestep loop, debug/QA hooks, build |
 | `verifier` | `tests/verify-game.mjs` | Automated E2E verification, screenshots, console/page error & budget checks |
 
@@ -83,6 +86,13 @@ Each swarm worker owns **only** its assigned paths and must never edit files own
 - **Adaptive `pixelRatio` & Quality Presets**: Apply `CONFIG.QUALITY_PRESETS[state.quality]` (`high: 1.5`, `medium: 1.15`, `low: 0.85`) for `pixelRatio`, `treeCount`, `rockCount`, `shadows`, `shadowMapSize`, and particle scaling. `main.js` also lowers the internal resolution (down to 50%) when the frame rate drops below 50. Clamp `dt <= 0.05` and step simulation on a fixed `1/60s` timestep.
 - **Zero Per-Frame Heap Allocations**: Reuse scratch `THREE.Vector3` / `THREE.Matrix4` / `THREE.Color` instances inside `update()` loops; throttle full creature rig animation beyond `70m`.
 - **Input & Audio Resilience**: Wrap `requestPointerLock()` and `AudioContext` creation/resume in `try/catch`, provide drag-to-look + arrow-key look fallbacks, and never throw in headless/iframe environments.
+
+## Art Direction (read before adding anything visible or audible)
+
+- **Look**: pushed night film. Dense blacks, thin colour, grey-green moon, visible grain. No teal-and-orange, no neon, no floating glowing gems, no swirling portals. The only clean light in the game is the dawn road inside the arch.
+- **Interface**: the screen is empty unless something changed. No bars that are always on, key chips, badges, uppercase tracked labels or panels. Titles are carved (`ui/carving.js`), interface text is Loved by the King, notes are Reenie Beanie on notebook paper. The two typefaces are the only bundled assets, from npm (`@fontsource`).
+- **Writing**: short spoken pt-BR, as someone scared would say it. Notes are by Dirceu and Neide and each one tells the player something true about the rules. No prophecy, no capitalised abstractions.
+- **Sound**: model the cause, not the tone. New sounds are recipes in `audio/dsp.js` with a level in `MIX`; never schedule bare oscillators. Crickets stop when a creature is near, so nothing else may silence them.
 
 ## Curated Skills & Agent Templates
 

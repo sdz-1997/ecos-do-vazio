@@ -79,7 +79,6 @@ export const VOID_PHASES = [
     minShards: 0,
     maxShards: 2,
     corruption: 0.0,
-    subtitle: 'A névoa observa em silêncio.',
   },
   {
     index: 1,
@@ -87,7 +86,6 @@ export const VOID_PHASES = [
     minShards: 3,
     maxShards: 5,
     corruption: 0.3,
-    subtitle: 'O céu começa a sangrar cinzas.',
   },
   {
     index: 2,
@@ -95,7 +93,6 @@ export const VOID_PHASES = [
     minShards: 6,
     maxShards: 8,
     corruption: 0.6,
-    subtitle: 'A floresta já não obedece ao tempo.',
   },
   {
     index: 3,
@@ -103,7 +100,6 @@ export const VOID_PHASES = [
     minShards: 9,
     maxShards: 9,
     corruption: 0.9,
-    subtitle: 'Resta apenas um eco antes da ruptura.',
   },
   {
     index: 4,
@@ -111,32 +107,5 @@ export const VOID_PHASES = [
     minShards: 10,
     maxShards: 10,
     corruption: 1.0,
-    subtitle: 'O portal se abriu. Atravesse agora.',
-  },
-];
-
-/**
- * Diegetic lore notes scattered near the cabin and landmarks.
- */
-export const LORE_NOTES = [
-  {
-    id: 'note_cabin',
-    title: 'Diário da Cabana — Página Rasgada',
-    body: 'Não desligue a lanterna quando o vento parar. A criatura odeia a luz, mas aprende o ritmo dos seus passos. Pegue o facão sobre a mesa: ele segura poucos golpes antes de partir. Os dez fragmentos são a única chave para reabrir o arco ao norte.',
-  },
-  {
-    id: 'note_ashes',
-    title: 'Carta do Vigia',
-    body: 'Cada fragmento recolhido rasga mais um pouco o véu. Na terceira marca o céu empalidece; na sexta, a terra parece respirar ao contrário. Se sentir o pulso do Vazio, use-o com cuidado — ele revela a direção dos ecos, mas devora sua lucidez.',
-  },
-  {
-    id: 'note_well',
-    title: 'Inscrição do Poço',
-    body: 'Aqui não existe céu nem inferno, apenas o corredor entre ambos. Ouça o coração. Se acelerar, não corra às cegas: agache, apague o feixe e deixe a sombra passar.',
-  },
-  {
-    id: 'note_altar',
-    title: 'Juramento Quebrado',
-    body: 'Dez estilhaços para selar a fenda. Dez ecos para abri-la de novo. Quando o décimo brilhar, não olhe para trás — corra direto para o portal.',
   },
 ];

@@ -1,59 +1,22 @@
+import '@fontsource/loved-by-the-king/latin-400.css';
+import '@fontsource/reenie-beanie/latin-400.css';
 import { CONFIG } from '../core/config.js';
+import { carve, notebookPage, tally } from './carving.js';
 
-const MAX_TOASTS = 3;
+const MAX_TOASTS = 1;
 // Diagnóstico de desempenho: abra o jogo com ?fps na URL
 const SHOW_FPS = new URLSearchParams(window.location.search).has('fps');
-const TOAST_DEFAULT_DURATION = 3.6;
-const TOAST_EXIT_DURATION = 0.36;
-const COMPASS_HALF_SPAN_PX = 108;
+const TOAST_DEFAULT_DURATION = 4.6;
+const TOAST_EXIT_DURATION = 0.7;
+const COMPASS_HALF_SPAN_PX = 130;
 // Positive bearing maps right (+X); verify against player controller if sign differs.
 const BEARING_RIGHT_SIGN = 1;
 
-const SPEAKER_ON_SVG = `
-  <svg viewBox="0 0 24 24" aria-hidden="true">
-    <path d="M4 9h4l5-4v14l-5-4H4z"></path>
-    <path d="M16.5 8.5a5 5 0 0 1 0 7"></path>
-    <path d="M19 6a8.5 8.5 0 0 1 0 12"></path>
-  </svg>
-`;
-
-const SPEAKER_OFF_SVG = `
-  <svg viewBox="0 0 24 24" aria-hidden="true">
-    <path d="M4 9h4l5-4v14l-5-4H4z"></path>
-    <line x1="17" y1="9" x2="21.5" y2="15"></line>
-    <line x1="21.5" y1="9" x2="17" y2="15"></line>
-  </svg>
-`;
-
-const EYE_HIDDEN_SVG = `
-  <svg class="hud-stealth__icon" viewBox="0 0 24 24" aria-hidden="true">
-    <path d="M3 12c2.8 3.2 5.8 4.8 9 4.8s6.2-1.6 9-4.8"></path>
-    <line x1="12" y1="16.8" x2="12" y2="19"></line>
-    <line x1="7.2" y1="15.7" x2="6" y2="17.6"></line>
-    <line x1="16.8" y1="15.7" x2="18" y2="17.6"></line>
-  </svg>
-`;
-
-const EYE_HALF_SVG = `
-  <svg class="hud-stealth__icon" viewBox="0 0 24 24" aria-hidden="true">
-    <path d="M2.5 12.2C5.2 9.4 8.4 8 12 8s6.8 1.4 9.5 4.2c-2.7 2.8-5.9 4.2-9.5 4.2s-6.8-1.4-9.5-4.2z"></path>
-    <circle cx="12" cy="12.2" r="2"></circle>
-    <line x1="3" y1="10.2" x2="21" y2="10.2"></line>
-  </svg>
-`;
-
-const EYE_OPEN_SVG = `
-  <svg class="hud-stealth__icon" viewBox="0 0 24 24" aria-hidden="true">
-    <path d="M2 12c2.9-4 6.2-6 10-6s7.1 2 10 6c-2.9 4-6.2 6-10 6s-7.1-2-10-6z"></path>
-    <circle cx="12" cy="12" r="2.7"></circle>
-  </svg>
-`;
-
-const VICTORY_EPILOGUE =
-  'Ao atravessar o arco, a lua fendeu-se em silêncio e o vento extinguiu-se. Aquela floresta jamais pertenceu à Terra — era apenas a fenda esquecida entre o Céu, a Terra, o Purgatório e o Inferno. Em algum lugar além do nevoeiro, os ecos ainda pronunciam o seu nome.';
-
-const DEFAULT_DEATH_REASON =
-  'As sombras reclamaram sua consciência antes que a fenda pudesse se abrir.';
+const VICTORY_TEXT =
+  'Do outro lado era estrada. Cinco da manhã, um caminhão passando. O motorista jurou que não tem mata nenhuma ali.';
+const DEFAULT_DEATH = 'Você não viu o que era.';
+const BONE = '#d6cbb0';
+const RED = '#a83a2c';
 
 function normalizeAngle(rad) {
   let a = rad;
@@ -92,27 +55,14 @@ function normalizeTone(tone) {
   return 'neutral';
 }
 
-function buildControlsMarkup(isCompact = false) {
-  const items = [
-    ['WASD', 'Mover'],
-    ['Mouse', 'Olhar'],
-    ['Shift', 'Correr'],
-    ['C / Ctrl', 'Agachar'],
-    ['E', 'Interagir'],
-    ['F', 'Lanterna'],
-    ['Q', 'Pulso'],
-    ['Clique', 'Golpear'],
-  ];
-  return items
-    .map(
-      ([key, label]) =>
-        `<span class="control-hint${isCompact ? ' control-hint--compact' : ''}"><span class="kbd">${key}</span><span>${label}</span></span>`
-    )
-    .join('');
-}
+const CONTROLS = [
+  ['WASD', 'anda'], ['Shift', 'corre'], ['C', 'agacha'], ['E', 'pega, lê, abre'],
+  ['F', 'lanterna'], ['Clique', 'facão'], ['Q', 'pulso'], ['Esc', 'para'],
+];
 
 /**
- * Create and mount the dark-horror editorial UI layer.
+ * Menus, notes and the in-game markings. The rule for play: the screen stays empty
+ * unless something changed, and what does appear looks cut, painted or handwritten.
  *
  * @param {HTMLElement} rootEl
  * @param {{ on?: Function, off?: Function, emit?: Function }} eventBus
@@ -132,313 +82,157 @@ export function createUI(rootEl, eventBus, actions = {}) {
 
   rootEl.innerHTML = '';
 
-  const shardSegsMarkup = Array.from({ length: CONFIG.TOTAL_SHARDS }, () => '<span class="hud-shards__seg"></span>').join('');
-  const bladePipsMarkup = Array.from({ length: CONFIG.WEAPON_MAX_DURABILITY }, () => '<span class="blade-pip is-spent"></span>').join('');
-
   rootEl.innerHTML = `
-    <div class="fx-layer" aria-hidden="true">
-      <div class="fx-vignette"></div>
-      <div class="fx-void-bleed"></div>
-      <div class="fx-static"></div>
-      <div class="fx-damage"></div>
-      <div class="fx-pulse-flash"></div>
-    </div>
+    <div class="fx-damage" aria-hidden="true"></div>
 
-    <div class="global-mute-slot">
-      <button id="mute-btn" type="button" aria-label="Alternar áudio" aria-pressed="false" title="Alternar áudio">
-        ${SPEAKER_ON_SVG}
-      </button>
-    </div>
-
-    <div class="hud-layer is-hidden" aria-live="polite">
-      <div class="hud-shards">
-        <span class="hud-shards__eyebrow">Fragmentos</span>
-        <div class="hud-shards__row">
-          <span class="hud-shards__value" data-role="shards-count">0</span>
-          <span class="hud-shards__total">/ ${CONFIG.TOTAL_SHARDS}</span>
-        </div>
-        <div class="hud-shards__meter" data-role="shards-meter">${shardSegsMarkup}</div>
-        <div class="hud-shards__phase" data-role="phase-name">Floresta Enluarada</div>
+    <div class="hud-layer is-hidden">
+      <canvas class="hud-tally" data-role="tally" aria-hidden="true"></canvas>
+      <div class="hud-bearing" data-role="bearing" aria-hidden="true">
+        <svg viewBox="0 0 24 30"><path d="M2 2.5 L6.5 1 L12.4 15.5 L18.8 0.6 L22 3.2 L13.6 22.8 L12.1 29 L10.4 22.4 Z"/></svg>
       </div>
-
-      <div class="hud-compass" aria-hidden="true">
-        <div class="hud-compass__track">
-          <div class="hud-compass__ticks"></div>
-          <div class="hud-compass__center"></div>
-          <div class="hud-compass__marker" data-role="compass-marker">
-            <span class="hud-compass__tag" data-role="compass-tag">ECO</span>
-            <span class="hud-compass__pip"></span>
-          </div>
-        </div>
-        <div class="hud-compass__edge" data-role="compass-edge"></div>
-      </div>
-
-      <div class="hud-topright">
-        <div class="hud-fps${SHOW_FPS ? '' : ' is-hidden'}" data-role="fps-badge">-- FPS</div>
-        <div class="hud-pulse" data-role="pulse-box">
-          <div class="hud-pulse__row">
-            <span class="kbd">Q</span>
-            <span>Pulso</span>
-            <span class="hud-pulse__state" data-role="pulse-state">PRONTO</span>
-          </div>
-          <div class="hud-pulse__bar">
-            <div class="hud-pulse__fill" data-role="pulse-fill"></div>
-          </div>
-        </div>
-      </div>
-
-      <div class="hud-reticle" data-role="reticle" aria-hidden="true">
-        <span class="hud-reticle__dot"></span>
-        <span class="hud-reticle__tick hud-reticle__tick--n"></span>
-        <span class="hud-reticle__tick hud-reticle__tick--s"></span>
-        <span class="hud-reticle__tick hud-reticle__tick--w"></span>
-        <span class="hud-reticle__tick hud-reticle__tick--e"></span>
-      </div>
-
-      <div class="hud-prompt is-hidden" data-role="prompt">
-        <span class="kbd">E</span>
-        <span data-role="prompt-text"></span>
-      </div>
-
-      <div class="hud-vitals">
-        <div class="hud-stealth" data-role="stealth-box">
-          <span data-role="stealth-icon">${EYE_HALF_SVG}</span>
-          <span class="hud-stealth__label" data-role="stealth-label">DISCRETO</span>
-        </div>
-
-        <div class="vital-row" data-role="health-row">
-          <div class="vital-row__meta">
-            <span class="vital-row__label">Vida</span>
-            <span class="vital-row__value" data-role="health-val">100</span>
-          </div>
-          <div class="vital-bar">
-            <div class="vital-bar__fill vital-bar__fill--health" data-role="health-fill"></div>
-          </div>
-        </div>
-
-        <div class="vital-row">
-          <div class="vital-row__meta">
-            <span class="vital-row__label">Fôlego</span>
-            <span class="vital-row__value" data-role="stamina-val">100</span>
-          </div>
-          <div class="vital-bar">
-            <div class="vital-bar__fill vital-bar__fill--stamina" data-role="stamina-fill"></div>
-          </div>
-        </div>
-
-        <div class="vital-row" data-role="sanity-row">
-          <div class="vital-row__meta">
-            <span class="vital-row__label">Lucidez</span>
-            <span class="vital-row__value" data-role="sanity-val">100</span>
-          </div>
-          <div class="vital-bar">
-            <div class="vital-bar__fill vital-bar__fill--sanity" data-role="sanity-fill"></div>
-          </div>
-        </div>
-      </div>
-
-      <div class="hud-gear">
-        <div class="gear-block is-missing" data-role="flashlight-block">
-          <div class="gear-block__header">
-            <span class="gear-block__title">Lanterna</span>
-            <span class="gear-block__status" data-role="flashlight-status">AUSENTE</span>
-          </div>
-          <div class="gear-battery" data-role="battery-track">
-            <div class="gear-battery__fill" data-role="battery-fill"></div>
-          </div>
-        </div>
-
-        <div class="gear-block is-missing" data-role="weapon-block">
-          <div class="gear-block__header">
-            <span class="gear-block__title" data-role="weapon-name">Facão Enferrujado</span>
-            <span class="gear-block__status" data-role="weapon-status">AUSENTE</span>
-          </div>
-          <div class="blade-pips" data-role="blade-pips">${bladePipsMarkup}</div>
-          <div class="gear-block__hint is-hidden" data-role="weapon-hint">Encontre uma pedra de amolar</div>
-        </div>
+      <div class="hud-fps${SHOW_FPS ? '' : ' is-hidden'}" data-role="fps-badge"></div>
+      <div class="hud-dot" data-role="reticle" aria-hidden="true"></div>
+      <svg class="hud-pulse" data-role="pulse-box" viewBox="0 0 60 60" aria-hidden="true">
+        <path data-role="pulse-fill" pathLength="1" d="M30 5.5 C43 4.6 55.2 16 54.6 30.4 C54.4 44 43.6 55 29.4 54.6 C15.6 54.4 5 43.4 5.4 29.6 C5.6 16.4 16.4 5.8 31.6 5.2"/>
+      </svg>
+      <div class="hud-prompt is-hidden" data-role="prompt"><b>E</b> <span data-role="prompt-text"></span></div>
+      <div class="hud-body" data-role="vitals">
+        ${[['health', 'vida'], ['stamina', 'fôlego'], ['sanity', 'lucidez'], ['battery', 'pilha'], ['blade', 'facão']]
+          .map(([key, word]) => `<div class="stroke stroke--${key}" data-role="${key}"><span>${word}</span><i><u></u></i></div>`)
+          .join('')}
       </div>
     </div>
 
     <div class="toast-container" data-role="toasts" aria-live="polite"></div>
 
-    <section class="title-overlay" data-role="title-overlay">
-      <div class="title-card">
-        <h1 class="title-heading"><span class="title-heading__lead">Ecos do</span> <span class="title-heading__main">Vazio</span></h1>
-        <p class="title-hook">
-          Você acordou numa floresta de onde ninguém sai.
-          Encontre o casebre, arme-se e reúna os dez fragmentos antes que eles encontrem você.
-        </p>
-        <div class="title-actions">
-          <button id="start-game-btn" class="btn-editorial btn-editorial--primary" type="button">
-            Entrar na floresta
-          </button>
-          <div data-role="title-quality-slot">
-            <label class="quality-control" data-role="quality-control">
-              <span class="quality-control__label">Qualidade</span>
+    <section class="screen title-overlay" data-role="title-overlay">
+      <h1 class="carved" data-role="title-mark"><span class="sr">Ecos do Vazio</span></h1>
+      <div class="menu">
+        <button id="start-game-btn" type="button">Entrar</button>
+        <div data-role="title-options">
+          <div class="menu__options" data-role="options">
+            <label>Qualidade
               <select id="quality-select" aria-label="Qualidade gráfica">
-                <option value="high">Alta</option>
-                <option value="medium">Média</option>
-                <option value="low">Baixa</option>
+                <option value="high">alta</option>
+                <option value="medium">média</option>
+                <option value="low">baixa</option>
               </select>
             </label>
+            <button id="mute-btn" type="button" aria-pressed="false">Som ligado</button>
           </div>
         </div>
       </div>
-      <div class="title-controls">${buildControlsMarkup(false)}</div>
+      <p class="aside">Melhor de fone, com a luz apagada.</p>
     </section>
 
-    <section class="pause-overlay is-hidden" data-role="pause-overlay" role="dialog" aria-modal="true" aria-label="Jogo pausado">
-      <div class="pause-panel">
-        <h2 class="pause-panel__title">Pausa</h2>
-        <div class="pause-panel__buttons">
-          <button id="resume-btn" class="btn-editorial btn-editorial--primary" type="button">Continuar</button>
-          <button id="restart-btn" class="btn-editorial btn-editorial--secondary" type="button">Recomeçar do início</button>
-        </div>
-        <div class="pause-panel__quality" data-role="pause-quality-slot"></div>
-        <div class="pause-controls">${buildControlsMarkup(true)}</div>
+    <section class="screen pause-overlay is-hidden" data-role="pause-overlay" role="dialog" aria-modal="true" aria-label="Jogo pausado">
+      <h2 class="carved" data-role="pause-mark"><span class="sr">Parado</span></h2>
+      <div class="menu">
+        <button id="resume-btn" type="button">Voltar</button>
+        <button id="restart-btn" type="button">Começar de novo</button>
+        <div data-role="pause-options"></div>
       </div>
+      <dl class="keys">${CONTROLS.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
     </section>
 
-    <section id="end-overlay" class="is-hidden" role="dialog" aria-modal="true" aria-live="assertive">
-      <div class="end-panel">
-        <p class="end-panel__kicker" data-role="end-kicker"></p>
-        <h2 class="end-panel__title" data-role="end-title"></h2>
-        <p class="end-panel__message" data-role="end-message"></p>
-        <div class="end-stats">
-          <div class="end-stat">
-            <span class="end-stat__label">Fragmentos</span>
-            <span class="end-stat__value" data-role="stat-shards">0 / ${CONFIG.TOTAL_SHARDS}</span>
-          </div>
-          <div class="end-stat">
-            <span class="end-stat__label">Criaturas afastadas</span>
-            <span class="end-stat__value" data-role="stat-repelled">0</span>
-          </div>
-          <div class="end-stat">
-            <span class="end-stat__label">Golpes acertados</span>
-            <span class="end-stat__value" data-role="stat-hits">0</span>
-          </div>
-          <div class="end-stat">
-            <span class="end-stat__label">Notas lidas</span>
-            <span class="end-stat__value" data-role="stat-notes">0</span>
-          </div>
-        </div>
-        <button id="play-again-btn" class="btn-editorial" type="button">Jogar novamente</button>
-      </div>
+    <section id="end-overlay" class="screen is-hidden" role="dialog" aria-modal="true" aria-live="assertive">
+      <h2 class="carved" data-role="end-mark"><span class="sr" data-role="end-title"></span></h2>
+      <p class="end-message" data-role="end-message"></p>
+      <p class="end-tally" data-role="end-tally"></p>
+      <div class="menu"><button id="play-again-btn" type="button">Tentar de novo</button></div>
     </section>
 
-    <section class="lore-overlay is-hidden" data-role="lore-overlay" role="dialog" aria-modal="true" aria-label="Nota encontrada">
-      <article class="lore-parchment">
-        <p class="lore-parchment__eyebrow">Registro Encontrado</p>
-        <h3 class="lore-parchment__title" data-role="lore-title"></h3>
-        <p class="lore-parchment__body" data-role="lore-body"></p>
-        <div class="lore-parchment__footer">
-          <button id="close-lore-btn" type="button">Fechar (E ou Esc)</button>
-        </div>
+    <section class="screen lore-overlay is-hidden" data-role="lore-overlay" role="dialog" aria-modal="true" aria-label="Bilhete">
+      <article class="page">
+        <canvas data-role="page" aria-hidden="true"></canvas>
+        <h3 data-role="lore-title"></h3>
+        <p data-role="lore-body"></p>
+        <button id="close-lore-btn" type="button">Guardar <b>E</b></button>
       </article>
     </section>
   `;
 
   const q = (selector) => rootEl.querySelector(selector);
 
+  const role = (name) => q(`[data-role="${name}"]`);
   const refs = {
-    fxVignette: q('.fx-vignette'),
-    fxVoidBleed: q('.fx-void-bleed'),
-    fxStatic: q('.fx-static'),
     fxDamage: q('.fx-damage'),
-    fxPulseFlash: q('.fx-pulse-flash'),
-    muteSlot: q('.global-mute-slot'),
     muteBtn: q('#mute-btn'),
     hudLayer: q('.hud-layer'),
-    shardsCount: q('[data-role="shards-count"]'),
-    shardsSegs: Array.from(rootEl.querySelectorAll('.hud-shards__seg')),
-    phaseName: q('[data-role="phase-name"]'),
-    compassMarker: q('[data-role="compass-marker"]'),
-    compassTag: q('[data-role="compass-tag"]'),
-    compassEdge: q('[data-role="compass-edge"]'),
-    fpsBadge: q('[data-role="fps-badge"]'),
-    pulseBox: q('[data-role="pulse-box"]'),
-    pulseState: q('[data-role="pulse-state"]'),
-    pulseFill: q('[data-role="pulse-fill"]'),
-    reticle: q('[data-role="reticle"]'),
-    prompt: q('[data-role="prompt"]'),
-    promptText: q('[data-role="prompt-text"]'),
-    stealthBox: q('[data-role="stealth-box"]'),
-    stealthIcon: q('[data-role="stealth-icon"]'),
-    stealthLabel: q('[data-role="stealth-label"]'),
-    healthRow: q('[data-role="health-row"]'),
-    healthVal: q('[data-role="health-val"]'),
-    healthFill: q('[data-role="health-fill"]'),
-    staminaVal: q('[data-role="stamina-val"]'),
-    staminaFill: q('[data-role="stamina-fill"]'),
-    sanityRow: q('[data-role="sanity-row"]'),
-    sanityVal: q('[data-role="sanity-val"]'),
-    sanityFill: q('[data-role="sanity-fill"]'),
-    flashlightBlock: q('[data-role="flashlight-block"]'),
-    flashlightStatus: q('[data-role="flashlight-status"]'),
-    batteryTrack: q('[data-role="battery-track"]'),
-    batteryFill: q('[data-role="battery-fill"]'),
-    weaponBlock: q('[data-role="weapon-block"]'),
-    weaponName: q('[data-role="weapon-name"]'),
-    weaponStatus: q('[data-role="weapon-status"]'),
-    bladePips: Array.from(rootEl.querySelectorAll('.blade-pip')),
-    weaponHint: q('[data-role="weapon-hint"]'),
-    toasts: q('[data-role="toasts"]'),
-    titleOverlay: q('[data-role="title-overlay"]'),
-    titleQualitySlot: q('[data-role="title-quality-slot"]'),
-    pauseOverlay: q('[data-role="pause-overlay"]'),
-    pauseQualitySlot: q('[data-role="pause-quality-slot"]'),
-    qualityControl: q('[data-role="quality-control"]'),
+    tally: role('tally'),
+    bearing: role('bearing'),
+    fpsBadge: role('fps-badge'),
+    pulseBox: role('pulse-box'),
+    pulseFill: role('pulse-fill'),
+    reticle: role('reticle'),
+    prompt: role('prompt'),
+    promptText: role('prompt-text'),
+    toasts: role('toasts'),
+    titleOverlay: role('title-overlay'),
+    titleMark: role('title-mark'),
+    titleOptions: role('title-options'),
+    pauseOverlay: role('pause-overlay'),
+    pauseMark: role('pause-mark'),
+    pauseOptions: role('pause-options'),
+    options: role('options'),
     qualitySelect: q('#quality-select'),
     startBtn: q('#start-game-btn'),
     resumeBtn: q('#resume-btn'),
     restartBtn: q('#restart-btn'),
     endOverlay: q('#end-overlay'),
-    endKicker: q('[data-role="end-kicker"]'),
-    endTitle: q('[data-role="end-title"]'),
-    endMessage: q('[data-role="end-message"]'),
-    statShards: q('[data-role="stat-shards"]'),
-    statRepelled: q('[data-role="stat-repelled"]'),
-    statHits: q('[data-role="stat-hits"]'),
-    statNotes: q('[data-role="stat-notes"]'),
+    endMark: role('end-mark'),
+    endTitle: role('end-title'),
+    endMessage: role('end-message'),
+    endTally: role('end-tally'),
     playAgainBtn: q('#play-again-btn'),
-    loreOverlay: q('[data-role="lore-overlay"]'),
-    loreTitle: q('[data-role="lore-title"]'),
-    loreBody: q('[data-role="lore-body"]'),
+    loreOverlay: role('lore-overlay'),
+    page: role('page'),
+    loreTitle: role('lore-title'),
+    loreBody: role('lore-body'),
     closeLoreBtn: q('#close-lore-btn'),
   };
 
+  /** Each stroke shows itself for a moment when its value moves, and stays while it is low. */
+  const strokes = Object.fromEntries(
+    ['health', 'stamina', 'sanity', 'battery', 'blade'].map((key) => {
+      const el = role(key);
+      return [key, { el, fill: el.querySelector('u'), value: -1, shown: null, hold: 0, low: null }];
+    })
+  );
+  function setStroke(s, value, dt, { low = 0.3, hold = 1.8, always = false, step = 0.004 } = {}) {
+    if (Math.abs(value - s.value) >= step) {
+      if (s.value >= 0) s.hold = hold;
+      s.value = value;
+      s.fill.style.transform = `scaleX(${value.toFixed(3)})`;
+    }
+    s.hold = Math.max(0, s.hold - dt);
+    const shown = always || s.hold > 0 || value < low;
+    if (shown !== s.shown) s.el.classList.toggle('is-shown', (s.shown = shown));
+    if (value < low !== s.low) s.el.classList.toggle('is-low', (s.low = value < low));
+  }
+
+  function mark(el, lines, options) {
+    el.querySelector('canvas')?.remove();
+    const wide = Math.max(...lines.map((l) => l.length));
+    const size = Math.min(window.innerHeight * 0.15, (window.innerWidth * 0.86) / (wide * 0.92));
+    el.appendChild(carve(lines, size, options));
+  }
+  function drawMarks() {
+    mark(refs.titleMark, ['ECOS', 'DO VAZIO'], { seed: 12, tone: BONE });
+    mark(refs.pauseMark, ['PARADO'], { seed: 5, tone: BONE });
+    if (cache.endSignature) mark(refs.endMark, cache.endLines, { seed: 9, tone: cache.endTone });
+  }
+
   // Cached render snapshots to avoid redundant DOM mutations
   const cache = {
-    screen: '',
-    muted: null,
-    quality: '',
-    shards: -1,
-    portalOpen: null,
-    phaseIndex: -1,
-    phaseName: '',
-    fps: -1,
-    pulseReady: null,
-    pulseTenths: -1,
-    healthInt: -1,
-    staminaInt: -1,
-    sanityInt: -1,
-    stealthKey: '',
-    hasFlashlight: null,
-    flashlightOn: null,
-    batteryLow: null,
-    hasWeapon: null,
-    weaponName: '',
-    durability: -1,
-    promptText: '',
-    loreKey: '',
-    edgeText: '',
-    jittering: false,
-    endSignature: '',
+    screen: '', muted: null, quality: '', shards: -1, fps: -1, pulseReady: null, blade: -1,
+    promptText: '', loreKey: '', endSignature: '', endLines: [], endTone: BONE, behind: null, portal: null,
   };
+  drawMarks();
+  window.addEventListener('resize', drawMarks);
 
   // Toast lifecycle stack driven smoothly by update(dt, state)
   const activeToasts = [];
-  let pulseFlashTimer = 0;
   let hitReticleTimer = 0;
   let fpsRefreshTimer = 0;
 
@@ -487,18 +281,6 @@ export function createUI(rootEl, eventBus, actions = {}) {
     }
   }
 
-  function updateBladePips(hasWeapon, durability) {
-    for (let i = 0; i < refs.bladePips.length; i += 1) {
-      const pip = refs.bladePips[i];
-      pip.classList.remove('is-spent', 'is-cracked');
-      if (!hasWeapon || i >= durability) {
-        pip.classList.add('is-spent');
-      } else if (durability === 1 && i === 0) {
-        pip.classList.add('is-cracked');
-      }
-    }
-  }
-
   function syncScreenVisibility(screen, state) {
     if (cache.screen !== screen) {
       cache.screen = screen;
@@ -511,15 +293,9 @@ export function createUI(rootEl, eventBus, actions = {}) {
         screen !== 'gameover' && screen !== 'victory'
       );
 
-      // Reparent the single #quality-select node to whichever overlay is open.
-      if (screen === 'title' && refs.qualityControl.parentElement !== refs.titleQualitySlot) {
-        refs.titleQualitySlot.appendChild(refs.qualityControl);
-      } else if (
-        screen === 'paused' &&
-        refs.qualityControl.parentElement !== refs.pauseQualitySlot
-      ) {
-        refs.pauseQualitySlot.appendChild(refs.qualityControl);
-      }
+      // One set of options, moved to whichever menu is open
+      if (screen === 'title') refs.titleOptions.appendChild(refs.options);
+      else if (screen === 'paused') refs.pauseOptions.appendChild(refs.options);
 
       if (screen === 'title') {
         clearToasts();
@@ -528,29 +304,22 @@ export function createUI(rootEl, eventBus, actions = {}) {
     }
 
     if (screen === 'gameover' || screen === 'victory') {
-      const stats = state.stats || {};
       const prog = state.progression || {};
-      const sig = `${screen}|${state.deathReason || ''}|${prog.shardsCollected}|${stats.monstersRepelled}|${stats.hitsLanded}|${stats.notesRead}|${Math.floor(state.elapsed || 0)}`;
+      const sig = `${screen}|${state.deathReason || ''}|${prog.shardsCollected}|${Math.floor(state.elapsed || 0)}`;
       if (cache.endSignature !== sig) {
         cache.endSignature = sig;
-        const isVictory = screen === 'victory';
-        refs.endOverlay.classList.toggle('is-gameover', !isVictory);
-        refs.endOverlay.classList.toggle('is-victory', isVictory);
-        refs.playAgainBtn.classList.toggle('btn-editorial--crimson', !isVictory);
-        refs.playAgainBtn.classList.toggle('btn-editorial--amber', isVictory);
-        refs.endKicker.textContent = isVictory
-          ? `A Fenda se Fechou · ${formatDuration(state.elapsed)}`
-          : `Fim da Jornada · ${formatDuration(state.elapsed)}`;
-        refs.endTitle.textContent = isVictory
-          ? 'VOCÊ ESCAPOU DO VAZIO'
-          : 'CONSUMIDO PELO VAZIO';
-        refs.endMessage.textContent = isVictory
-          ? VICTORY_EPILOGUE
-          : state.deathReason || DEFAULT_DEATH_REASON;
-        refs.statShards.textContent = `${prog.shardsCollected ?? 0} / ${prog.totalShards ?? CONFIG.TOTAL_SHARDS}`;
-        refs.statRepelled.textContent = String(stats.monstersRepelled ?? 0);
-        refs.statHits.textContent = String(stats.hitsLanded ?? 0);
-        refs.statNotes.textContent = String(stats.notesRead ?? 0);
+        const won = screen === 'victory';
+        const found = prog.shardsCollected ?? 0;
+        cache.endLines = won ? ['VOCÊ', 'SAIU'] : ['VOCÊ', 'MORREU'];
+        cache.endTone = won ? BONE : RED;
+        mark(refs.endMark, cache.endLines, { seed: 9, tone: cache.endTone });
+        refs.endOverlay.classList.toggle('is-gameover', !won);
+        refs.endTitle.textContent = won ? 'Você saiu' : 'Você morreu';
+        refs.endMessage.textContent = won ? VICTORY_TEXT : state.deathReason || DEFAULT_DEATH;
+        refs.endTally.textContent = won
+          ? `Levou ${formatDuration(state.elapsed)}.`
+          : `Durou ${formatDuration(state.elapsed)}. Achou ${found} de ${CONFIG.TOTAL_SHARDS}.`;
+        refs.playAgainBtn.textContent = won ? 'Jogar outra vez' : 'Tentar de novo';
       }
     }
   }
@@ -577,10 +346,8 @@ export function createUI(rootEl, eventBus, actions = {}) {
     const muted = Boolean(state.muted);
     if (cache.muted !== muted) {
       cache.muted = muted;
-      refs.muteBtn.classList.toggle('is-muted', muted);
       refs.muteBtn.setAttribute('aria-pressed', String(muted));
-      refs.muteBtn.innerHTML = muted ? SPEAKER_OFF_SVG : SPEAKER_ON_SVG;
-      refs.muteBtn.title = muted ? 'Ativar áudio' : 'Silenciar áudio';
+      refs.muteBtn.textContent = muted ? 'Som desligado' : 'Som ligado';
     }
 
     // Lore modal visibility
@@ -590,10 +357,11 @@ export function createUI(rootEl, eventBus, actions = {}) {
       cache.loreKey = loreKey;
       const open = Boolean(lore);
       refs.loreOverlay.classList.toggle('is-hidden', !open);
-      refs.muteSlot.classList.toggle('is-hidden', open);
       if (open) {
-        refs.loreTitle.textContent = lore.title || 'Nota sem título';
+        refs.loreTitle.textContent = lore.title || '';
         refs.loreBody.textContent = lore.body || '';
+        const box = refs.page.parentElement.getBoundingClientRect();
+        notebookPage(refs.page, refs.page.parentElement.offsetWidth || box.width, refs.page.parentElement.offsetHeight || box.height, (lore.body || '').length);
       }
     }
 
@@ -601,36 +369,11 @@ export function createUI(rootEl, eventBus, actions = {}) {
     const isPlaying = screen === 'playing';
     const sanityNorm = clamp01((player.sanity ?? 100) / (player.maxSanity || 100));
     const healthNorm = clamp01((player.health ?? 100) / (player.maxHealth || 100));
-    const corruption = clamp01(progression.voidCorruption ?? 0);
 
     const damageOpacity = isPlaying
       ? clamp01((player.damageFlash ?? 0) * 0.6 + (healthNorm < 0.35 ? (0.35 - healthNorm) * 0.95 : 0))
       : 0;
     refs.fxDamage.style.opacity = damageOpacity.toFixed(3);
-
-    const staticOpacity = isPlaying ? clamp01(player.staticIntensity ?? 0) : 0;
-    refs.fxStatic.style.opacity = (staticOpacity * 0.68).toFixed(3);
-    const shouldJitter = isPlaying && staticOpacity > 0.08;
-    if (cache.jittering !== shouldJitter) {
-      cache.jittering = shouldJitter;
-      refs.fxStatic.classList.toggle('is-jittering', shouldJitter);
-    }
-
-    const crouchBoost = isPlaying && player.isCrouching ? 0.2 : 0;
-    const vignetteOpacity = isPlaying
-      ? clamp01((1 - sanityNorm) * 0.3 + crouchBoost)
-      : 0;
-    refs.fxVignette.style.opacity = vignetteOpacity.toFixed(3);
-
-    const bleedOpacity = isPlaying ? clamp01((corruption - 0.22) * 0.3) : 0;
-    refs.fxVoidBleed.style.opacity = bleedOpacity.toFixed(3);
-
-    if (pulseFlashTimer > 0) {
-      pulseFlashTimer = Math.max(0, pulseFlashTimer - safeDt);
-      if (pulseFlashTimer === 0) {
-        refs.fxPulseFlash.classList.remove('is-active');
-      }
-    }
 
     if (hitReticleTimer > 0) {
       hitReticleTimer = Math.max(0, hitReticleTimer - safeDt);
@@ -643,46 +386,20 @@ export function createUI(rootEl, eventBus, actions = {}) {
 
     if (!isPlaying) return;
 
-    // Shards & Reality Phase
     const shards = Math.max(0, Math.min(CONFIG.TOTAL_SHARDS, progression.shardsCollected ?? 0));
-    const portalOpen = Boolean(progression.portalOpen);
-    if (cache.shards !== shards || cache.portalOpen !== portalOpen) {
+    if (cache.shards !== shards) {
       cache.shards = shards;
-      cache.portalOpen = portalOpen;
-      refs.shardsCount.textContent = String(shards);
-      for (let i = 0; i < refs.shardsSegs.length; i += 1) {
-        const seg = refs.shardsSegs[i];
-        seg.classList.toggle('is-filled', i < shards);
-        seg.classList.toggle('is-portal', portalOpen && i < shards);
-      }
+      tally(refs.tally, shards, CONFIG.TOTAL_SHARDS, BONE);
     }
 
-    const phaseIdx = progression.voidPhaseIndex ?? 0;
-    const phaseLabel = progression.voidPhaseName || 'Floresta Enluarada';
-    if (cache.phaseIndex !== phaseIdx || cache.phaseName !== phaseLabel) {
-      cache.phaseIndex = phaseIdx;
-      cache.phaseName = phaseLabel;
-      refs.phaseName.textContent = phaseLabel;
-      refs.phaseName.className = `hud-shards__phase is-phase-${phaseIdx}`;
-    }
-
-    // Compass marker
+    // A single notch slides along the top edge towards the nearest piece (or the arch)
     const bearing = normalizeAngle((combat.nearestShardBearing ?? 0) * BEARING_RIGHT_SIGN);
-    const halfFov = Math.PI * 0.5;
-    const ratio = Math.max(-1, Math.min(1, bearing / halfFov));
-    const offsetPx = ratio * COMPASS_HALF_SPAN_PX;
-    refs.compassMarker.style.transform = `translate3d(calc(-50% + ${offsetPx.toFixed(1)}px), 0, 0)`;
-    refs.compassMarker.classList.toggle('is-portal', portalOpen);
-    refs.compassTag.textContent = portalOpen ? 'PORTAL' : 'ECO';
-
-    let edgeText = '';
-    if (bearing > halfFov + 0.08) edgeText = 'ATRÁS ▶';
-    else if (bearing < -halfFov - 0.08) edgeText = '◀ ATRÁS';
-    if (cache.edgeText !== edgeText) {
-      cache.edgeText = edgeText;
-      refs.compassEdge.textContent = edgeText;
-      refs.compassEdge.classList.toggle('is-visible', edgeText !== '');
-    }
+    const ratio = Math.max(-1, Math.min(1, bearing / (Math.PI * 0.5)));
+    refs.bearing.style.transform = `translate3d(${(ratio * COMPASS_HALF_SPAN_PX).toFixed(1)}px, 0, 0) rotate(${(-ratio * 38).toFixed(1)}deg)`;
+    const behind = Math.abs(bearing) > Math.PI * 0.5;
+    if (cache.behind !== behind) refs.bearing.classList.toggle('is-behind', (cache.behind = behind));
+    const portalOpen = Boolean(progression.portalOpen);
+    if (cache.portal !== portalOpen) refs.bearing.classList.toggle('is-portal', (cache.portal = portalOpen));
 
     // FPS badge (throttled ~4Hz so numbers stay legible)
     fpsRefreshTimer -= safeDt;
@@ -691,146 +408,23 @@ export function createUI(rootEl, eventBus, actions = {}) {
       const roundedFps = Math.max(0, Math.round(state.fps ?? 0));
       if (cache.fps !== roundedFps) {
         cache.fps = roundedFps;
-        refs.fpsBadge.textContent = roundedFps > 0 ? `${roundedFps} FPS` : '-- FPS';
+        refs.fpsBadge.textContent = `${roundedFps} fps`;
       }
     }
 
-    // Void pulse cooldown
     const pulseCd = Math.max(0, combat.pulseCooldown ?? 0);
     const pulseReady = pulseCd <= 0.02;
-    const pulseFillRatio = clamp01(1 - pulseCd / CONFIG.PULSE_COOLDOWN);
-    refs.pulseFill.style.transform = `scaleX(${pulseFillRatio.toFixed(3)})`;
-    const pulseTenths = Math.ceil(pulseCd * 10);
-    if (cache.pulseReady !== pulseReady || cache.pulseTenths !== pulseTenths) {
-      cache.pulseReady = pulseReady;
-      cache.pulseTenths = pulseTenths;
-      refs.pulseBox.classList.toggle('is-cooling', !pulseReady);
-      refs.pulseState.textContent = pulseReady ? 'PRONTO' : `${(pulseTenths / 10).toFixed(1)}s`;
-    }
+    if (!pulseReady) refs.pulseFill.style.strokeDashoffset = clamp01(pulseCd / CONFIG.PULSE_COOLDOWN).toFixed(3);
+    if (cache.pulseReady !== pulseReady) refs.pulseBox.classList.toggle('is-cooling', !(cache.pulseReady = pulseReady));
 
-    // Vitals
-    const healthInt = Math.round(player.health ?? 100);
-    const staminaNorm = clamp01((player.stamina ?? 100) / (player.maxStamina || 100));
-    const staminaInt = Math.round(player.stamina ?? 100);
-    const sanityInt = Math.round(player.sanity ?? 100);
-
-    refs.healthFill.style.transform = `scaleX(${healthNorm.toFixed(3)})`;
-    refs.staminaFill.style.transform = `scaleX(${staminaNorm.toFixed(3)})`;
-    refs.sanityFill.style.transform = `scaleX(${sanityNorm.toFixed(3)})`;
-
-    if (cache.healthInt !== healthInt) {
-      cache.healthInt = healthInt;
-      refs.healthVal.textContent = String(healthInt);
-      refs.healthRow.classList.toggle('is-critical', healthInt < 30);
-    }
-    if (cache.staminaInt !== staminaInt) {
-      cache.staminaInt = staminaInt;
-      refs.staminaVal.textContent = String(staminaInt);
-    }
-    if (cache.sanityInt !== sanityInt) {
-      cache.sanityInt = sanityInt;
-      refs.sanityVal.textContent = String(sanityInt);
-      refs.sanityRow.classList.toggle('is-low-sanity', sanityInt < 35);
-    }
-
-    // Stealth eye indicator
-    const isCrouching = Boolean(player.isCrouching);
-    const isExposed = Boolean(player.isSprinting) || (player.noiseLevel ?? 0) > 0.48;
-    const isDark = !inventory.hasFlashlight || !inventory.flashlightOn;
-    let stealthKey = 'visible';
-    let stealthLabel = 'VISÍVEL';
-    let stealthSvg = EYE_HALF_SVG;
-    if (isCrouching && isDark && !isExposed) {
-      stealthKey = 'hidden';
-      stealthLabel = 'OCULTO';
-      stealthSvg = EYE_HIDDEN_SVG;
-    } else if (isCrouching && !isExposed) {
-      stealthKey = 'crouch';
-      stealthLabel = 'AGACHADO';
-      stealthSvg = EYE_HALF_SVG;
-    } else if (isExposed) {
-      stealthKey = 'exposed';
-      stealthLabel = 'EXPOSTO';
-      stealthSvg = EYE_OPEN_SVG;
-    } else if (isDark) {
-      stealthKey = 'discreet';
-      stealthLabel = 'DISCRETO';
-      stealthSvg = EYE_HIDDEN_SVG;
-    }
-    if (cache.stealthKey !== stealthKey) {
-      cache.stealthKey = stealthKey;
-      refs.stealthLabel.textContent = stealthLabel;
-      refs.stealthIcon.innerHTML = stealthSvg;
-      refs.stealthBox.classList.toggle('is-hidden-state', stealthKey === 'hidden' || stealthKey === 'discreet');
-      refs.stealthBox.classList.toggle('is-exposed', stealthKey === 'exposed');
-    }
-
-    // Flashlight gear
-    const hasFlashlight = Boolean(inventory.hasFlashlight);
-    const flashlightOn = Boolean(inventory.flashlightOn) && (inventory.battery ?? 0) > 0;
-    const batteryNorm = clamp01((inventory.battery ?? 0) / CONFIG.FLASHLIGHT_MAX_BATTERY);
-    const batteryLow = hasFlashlight && batteryNorm < 0.2;
-    refs.batteryFill.style.transform = `scaleX(${hasFlashlight ? batteryNorm.toFixed(3) : '0'})`;
-
-    if (
-      cache.hasFlashlight !== hasFlashlight ||
-      cache.flashlightOn !== flashlightOn ||
-      cache.batteryLow !== batteryLow
-    ) {
-      cache.hasFlashlight = hasFlashlight;
-      cache.flashlightOn = flashlightOn;
-      cache.batteryLow = batteryLow;
-      refs.flashlightBlock.classList.toggle('is-missing', !hasFlashlight);
-      refs.batteryTrack.classList.toggle('is-low', batteryLow);
-      if (!hasFlashlight) {
-        refs.flashlightStatus.textContent = 'AUSENTE';
-        refs.flashlightStatus.className = 'gear-block__status';
-      } else if (batteryNorm <= 0) {
-        refs.flashlightStatus.textContent = 'SEM CARGA';
-        refs.flashlightStatus.className = 'gear-block__status is-warn';
-      } else if (flashlightOn) {
-        refs.flashlightStatus.textContent = '[F] LIGADA';
-        refs.flashlightStatus.className = 'gear-block__status is-on';
-      } else {
-        refs.flashlightStatus.textContent = '[F] APAGADA';
-        refs.flashlightStatus.className = 'gear-block__status';
-      }
-    }
-
-    // Weapon durability
-    const hasWeapon = Boolean(inventory.hasWeapon);
-    const weaponName = inventory.weaponName || 'Facão Enferrujado';
-    const durability = Math.max(0, Math.min(CONFIG.WEAPON_MAX_DURABILITY, inventory.weaponDurability ?? 0));
-    if (
-      cache.hasWeapon !== hasWeapon ||
-      cache.weaponName !== weaponName ||
-      cache.durability !== durability
-    ) {
-      cache.hasWeapon = hasWeapon;
-      cache.weaponName = weaponName;
-      cache.durability = durability;
-      refs.weaponName.textContent = weaponName;
-      refs.weaponBlock.classList.toggle('is-missing', !hasWeapon);
-      updateBladePips(hasWeapon, durability);
-
-      if (!hasWeapon) {
-        refs.weaponStatus.textContent = 'AUSENTE';
-        refs.weaponStatus.className = 'gear-block__status';
-        refs.weaponHint.classList.add('is-hidden');
-      } else if (durability === 0) {
-        refs.weaponStatus.textContent = 'QUEBRADO';
-        refs.weaponStatus.className = 'gear-block__status is-warn';
-        refs.weaponHint.classList.remove('is-hidden');
-      } else if (durability === 1) {
-        refs.weaponStatus.textContent = `RACHADO · ${durability}/${inventory.maxDurability || CONFIG.WEAPON_MAX_DURABILITY}`;
-        refs.weaponStatus.className = 'gear-block__status is-warn';
-        refs.weaponHint.classList.add('is-hidden');
-      } else {
-        refs.weaponStatus.textContent = `${durability} / ${inventory.maxDurability || CONFIG.WEAPON_MAX_DURABILITY}`;
-        refs.weaponStatus.className = 'gear-block__status';
-        refs.weaponHint.classList.add('is-hidden');
-      }
-    }
+    setStroke(strokes.health, healthNorm, safeDt, { low: 0.5, hold: 4 });
+    setStroke(strokes.stamina, clamp01((player.stamina ?? 100) / (player.maxStamina || 100)), safeDt, { low: 0.35, hold: 0.7 });
+    setStroke(strokes.sanity, sanityNorm, safeDt, { low: 0.45, hold: 2.5, step: 0.02 });
+    const lamp = Boolean(inventory.hasFlashlight);
+    const charge = clamp01((inventory.battery ?? 0) / CONFIG.FLASHLIGHT_MAX_BATTERY);
+    setStroke(strokes.battery, lamp ? charge : 1, safeDt, { low: 0.25, hold: 2.5, step: 0.1 });
+    const blade = inventory.hasWeapon ? clamp01((inventory.weaponDurability ?? 0) / CONFIG.WEAPON_MAX_DURABILITY) : 1;
+    setStroke(strokes.blade, blade, safeDt, { low: 0.21, hold: 3 });
 
     // Center contextual prompt
     const promptStr = lore ? '' : extractPromptText(progression.activePrompt);
@@ -871,11 +465,6 @@ export function createUI(rootEl, eventBus, actions = {}) {
       }
     };
 
-    bind('void:pulse', () => {
-      pulseFlashTimer = 0.55;
-      refs.fxPulseFlash.classList.add('is-active');
-    });
-
     bind('weapon:hit', () => {
       hitReticleTimer = 0.18;
       refs.reticle.classList.add('is-hit');
@@ -895,6 +484,7 @@ export function createUI(rootEl, eventBus, actions = {}) {
       off();
     }
     unsubscribers.length = 0;
+    window.removeEventListener('resize', drawMarks);
     clearToasts();
     rootEl.innerHTML = '';
   }

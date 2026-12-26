@@ -96,6 +96,7 @@ function sculptSlender(skel) {
       const d = evalField(prims, x, y, z);
       if (d < 0.002) break;
       z -= d * 0.8;
+      if (z < -0.02) return -0.02; // the ray passed over the shoulder: tuck the edge behind the collar
     }
     return z;
   };

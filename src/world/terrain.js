@@ -217,7 +217,7 @@ export function createTerrain() {
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
-        totalEmissiveRadiance += mix(vec3(1.6, 0.42, 0.05), vec3(1.7, 0.12, 0.10), smoothstep(0.6, 1.0, uCorruption)) * gCrack;`
+        totalEmissiveRadiance += mix(vec3(0.95, 0.24, 0.04), vec3(0.85, 0.09, 0.045), smoothstep(0.6, 1.0, uCorruption)) * gCrack;`
       );
   };
   const mesh = new THREE.Mesh(geo, mat);

@@ -16,6 +16,15 @@ const CABIN_MAX_X = CABIN_X + 4.25;
 const CABIN_MIN_Z = CABIN_Z - 3.75;
 const CABIN_MAX_Z = CABIN_Z + 3.75;
 
+/** What the death screen says, by who did it. */
+const LAST_WORDS = {
+  slender: 'Você olhou tempo demais.',
+  rake: 'Ele já estava embaixo de você.',
+  siren: 'A voz parecia de alguém que você conhecia.',
+  smile: 'Ele ouviu você correndo.',
+  eyeless: 'Ele não precisa enxergar.',
+};
+
 const TYPE_SPECS = {
   slender: {
     name: 'O Homem Esguio',
@@ -608,7 +617,7 @@ export function createCreatureManager(scene, world, eventBus) {
               state.player.health = Math.max(0, state.player.health - spec.damage);
               state.player.damageFlash = Math.min(1, (state.player.damageFlash || 0) + 0.85);
               if (state.player.health <= 0 && !state.deathReason) {
-                state.deathReason = `Capturado por ${c.name}.`;
+                state.deathReason = LAST_WORDS[c.type] || 'Você não viu o que era.';
               }
               eventBus?.emit?.('player:damage', {
                 amount: spec.damage,

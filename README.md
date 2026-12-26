@@ -10,15 +10,11 @@ Jogo 3D de **survival horror psicológico em primeira pessoa** construído **100
 
 ## História
 
-Você foi abduzido e abandonado no meio de uma floresta enluarada (`280×280`), sem memória de como chegou ali. Logo ao norte, sob a luz da lua cheia, há um **Casebre** onde você pode recuperar uma **Lanterna Tática**, um **Facão Enferrujado** (5 golpes antes de quebrar), uma **Pedra de Amolar**, uma bateria reserva e páginas de um diário deixado por quem veio antes.
+Você acorda numa mata onde não amanhece. Tem uma casa ali na frente, com luz acesa, e em cima da mesa alguém deixou uma lanterna, um facão que aguenta cinco golpes e um bilhete assinado por Dirceu.
 
-Seu objetivo é explorar os dez marcos sombrios da floresta e reunir os **10 Fragmentos do Artefato** para reabrir o **Portal do Vazio** ao norte. A cada fragmento coletado, o véu da realidade se rasga e revela *The Void* — o corredor instável entre o **Céu**, a **Terra**, o **Purgatório** e o **Inferno**:
+Atrás da casa tem um arco de pedra com dez buracos. Os dez pedaços estão espalhados pela mata, cada um num lugar que alguém construiu e abandonou. A cada pedaço que volta, o chão abre mais um pouco e o céu piora. Com os dez, o arco mostra uma estrada.
 
-1. **Floresta Enluarada** (0–2 fragmentos) — *A névoa observa em silêncio.*
-2. **Fissura do Purgatório** (3–5 fragmentos) — *O céu começa a sangrar cinzas.*
-3. **Entre o Céu e o Inferno** (6–8 fragmentos) — *A floresta já não obedece ao tempo.*
-4. **Limiar do Vazio** (9 fragmentos) — *Resta apenas um eco antes da ruptura.*
-5. **THE VOID** (10 fragmentos) — *O portal se abriu. Atravesse agora.*
+Jogue de fone. Os grilos param quando tem alguma coisa perto.
 
 ---
 
@@ -31,11 +27,11 @@ Seu objetivo é explorar os dez marcos sombrios da floresta e reunir os **10 Fra
 | `Shift` | Correr |
 | `C` / `Ctrl` | Agachar (furtividade) |
 | `Space` | Pular |
-| `E` | Interagir (coletar itens, fragmentos, pedra de amolar e ler notas) |
+| `E` | Pegar, ler, afiar |
 | `F` | Ligar / desligar lanterna |
-| `Q` | Pulso Astral (revela a direção dos ecos por um instante, consome sanidade) |
+| `Q` | Pulso: mostra o que está em volta por um instante e custa lucidez |
 | `Clique Esquerdo` / `J` | Golpear / aparar com o Facão Enferrujado |
-| `Esc` | Pausar / fechar nota de lore |
+| `Esc` | Pausar / guardar o bilhete |
 
 ---
 
@@ -57,6 +53,8 @@ Treze entidades patrulham e caçam pela floresta, todas esculpidas, animadas e s
 - **Floresta viva**: pinheiros com três níveis de detalhe, grama e samambaias animadas pelo vento, trilhas ligando o casebre aos marcos e neblina que acumula nos vales.
 - **Dez marcos únicos**: cada fragmento está num lugar construído à mão, do poço ao círculo de pedras suspensas.
 - **Criaturas e mãos esculpidas**: funções de distância (SDF) viram malhas orgânicas com pesos de esqueleto calculados automaticamente.
+- **Som sintetizado amostra por amostra**: passos, madeira, vento, grilos, gargantas e a sirene são modelados fisicamente num worker e tocados em 3D, com eco de mata e de casa.
+- **Título talhado**: as letras são cortes de faca desenhados em canvas, não uma fonte.
 - **Imagem final**: HDR, luz volumétrica da lua e da lanterna, oclusão de ambiente, bloom e correção de cor que acompanha a corrupção do mundo.
 - **Web Audio API**: vento, drones, passos, batimentos, sirene, impactos e Pulso Astral sintetizados sem arquivos de áudio.
 - **Orçamento de renderização**: menos de 80 draw calls, com sombras e pós-processamento incluídos. A resolução interna se ajusta sozinha quando o FPS cai.

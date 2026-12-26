@@ -9,6 +9,8 @@
     "preview": "vite preview --host 0.0.0.0 --port 4173"
   },
   "dependencies": {
+    "@fontsource/loved-by-the-king": "^6.0.0",
+    "@fontsource/reenie-beanie": "^6.0.0",
     "three": "^0.170.0"
   },
   "devDependencies": {

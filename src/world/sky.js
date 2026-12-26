@@ -46,7 +46,7 @@ export function createSky(fog) {
 
         // Moon disc
         vec3 R = normalize(cross(vec3(0, 1, 0), MOON_DIR)), U = cross(MOON_DIR, R);
-        vec2 m = vec2(dot(d, R), dot(d, U)) / 0.062;
+        vec2 m = vec2(dot(d, R), dot(d, U)) / 0.034;
         float mr = length(m);
         float disc = smoothstep(1.0, 0.975, mr) * step(0.0, md);
         float z = sqrt(max(1.0 - mr * mr, 0.0));
@@ -79,7 +79,7 @@ export function createSky(fog) {
         vec3 body = mix(vec3(0.0055, 0.0085, 0.0145), vec3(0.018, 0.0050, 0.0045), hell) + lit;
 
         col += surf * disc * mix(1.55, 1.7, ecl);
-        float halo = exp(-max(mr - 1.0, 0.0) * 0.75) * 0.20 + exp(-max(mr - 1.0, 0.0) * 0.16) * 0.050;
+        float halo = exp(-max(mr - 1.0, 0.0) * 0.75) * 0.14 + exp(-max(mr - 1.0, 0.0) * 0.10) * 0.040;
         col += glowCol * halo * (1.0 - disc) * step(0.0, md);
         // Burning corona once totality nears
         float an = atan(m.y, m.x);
@@ -90,7 +90,7 @@ export function createSky(fog) {
         // Vertical wound tearing the zenith open in the final phases
         float tear = abs(d.x + (fbm(vec2(d.y * 7.0, 2.0)) - 0.5) * 0.22);
         float rift = smoothstep(0.55, 1.0, c) * smoothstep(0.22, 0.75, up);
-        col += vec3(1.5, 0.22, 0.08) * rift * (exp(-tear * 90.0) * 1.6 + exp(-tear * 14.0) * 0.16);
+        col += vec3(0.55, 0.10, 0.05) * rift * (exp(-tear * 90.0) * 1.6 + exp(-tear * 14.0) * 0.16);
 
         // Dissolve into the exact fog colour at the horizon
         float haze = exp(-up * 9.5);

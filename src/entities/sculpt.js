@@ -249,7 +249,14 @@ export function creatureMaterial(surface, { triplanar = 1.6, normal = 1, metalne
         s.fragmentShader = s.fragmentShader
           .replace('#include <common>', `#include <common>
             varying vec4 vSurf; uniform float uReveal; uniform float uHit; uniform float uWind2; uniform float uGlow; uniform vec3 uGlowTint; uniform vec3 uFill;`)
-          .replace('diffuseColor.rgb *= triCol.rgb;', 'diffuseColor.rgb *= mix(vec3(1.0), triCol.rgb * 2.2, vSurf.z);')
+          .replace('diffuseColor.rgb *= triCol.rgb;', `{
+              // Stained, thin skin: pores from the texture, bruising and dirt pooled in large blotches
+              vec3 bp = vTriPos * 1.7;
+              float blot = sin(bp.x * 3.1 + sin(bp.y * 2.3) * 1.7) * sin(bp.y * 2.7 + sin(bp.z * 3.3) * 1.9) * sin(bp.z * 2.9 + bp.x * 1.3);
+              float grime = smoothstep(-0.25, 0.55, blot + (triCol.g - 0.4) * 1.2);
+              diffuseColor.rgb *= mix(vec3(1.0), triCol.rgb * triCol.rgb * 4.2, vSurf.z);
+              diffuseColor.rgb *= 0.62 * mix(vec3(1.0), vec3(0.50, 0.40, 0.33), grime * (0.35 + 0.65 * vSurf.z));
+            }`)
           .replace('float roughnessFactor = roughness * triCol.a;', 'float roughnessFactor = clamp(mix(1.0, triCol.a, vSurf.z) * vSurf.y, 0.08, 1.0);')
           .replace('normal = normalize(normal + v * min(1.0, 1.6 / max(length(v), 1e-4)) *', 'normal = normalize(normal + vSurf.z * v * min(1.0, 1.6 / max(length(v), 1e-4)) *')
           .replace(
@@ -261,7 +268,7 @@ export function creatureMaterial(surface, { triplanar = 1.6, normal = 1, metalne
               totalEmissiveRadiance += diffuseColor.rgb * uFill * (0.55 + 0.45 * normal.y + 0.25 * normal.x);
               // Cold sky rim keeps silhouettes readable at night
               totalEmissiveRadiance += vec3(0.012, 0.022, 0.040) * fr;
-              totalEmissiveRadiance += vec3(1.7, 0.06, 0.03) * uReveal * (fr * 0.9 + 0.02);
+              totalEmissiveRadiance += vec3(0.62, 0.55, 0.42) * uReveal * (fr * 0.55 + 0.03);
               totalEmissiveRadiance += vec3(1.6, 0.30, 0.05) * uWind2 * fr * 0.6;
               totalEmissiveRadiance += vec3(1.0, 0.75, 0.5) * uHit * (0.10 + fr * 0.6);
             }`

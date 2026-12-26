@@ -21,9 +21,8 @@ export function buildPortal(b, parent, colliders) {
     }
   }
 
-  // Rune stones; the emissive crystal on each lights with its shard
+  // Standing stones around the paving
   const R = 6.55;
-  const stoneAt = [];
   for (let i = 0; i < CONFIG.TOTAL_SHARDS; i++) {
     const th = ((i + 0.5) / CONFIG.TOTAL_SHARDS) * Math.PI * 2;
     const x = Math.sin(th) * R;
@@ -42,7 +41,6 @@ export function buildPortal(b, parent, colliders) {
     displace(g, (a, c, d) => Math.sin(a * 5 + c * 3 + i) * 0.025 + Math.sin(c * 6 + d * 7 + i * 2) * 0.022);
     b.add('rock', tint(g, 0xa8acb0), x, -0.15, z, (rng() - 0.5) * 0.10, th, (rng() - 0.5) * 0.12);
     colliders.push({ type: 'cylinder', x: px + x, z: pz + z, r: 0.54 });
-    stoneAt.push([x, h, z, th]);
   }
 
   // Arch: interlocked megaliths, cracked open at the crown
@@ -60,99 +58,99 @@ export function buildPortal(b, parent, colliders) {
     colliders.push({ type: 'box', minX: px + s * 2.6 - 0.66, maxX: px + s * 2.6 + 0.66, minZ: pz - 0.85, maxZ: pz + 0.85 });
   }
 
-  // Rune crystals (instanced, per-shard colour)
-  const crystal = new THREE.OctahedronGeometry(0.2, 0);
-  crystal.scale(0.7, 1.9, 0.7);
-  const gems = new THREE.InstancedMesh(crystal, new THREE.MeshBasicMaterial({ color: 0xffffff }), CONFIG.TOTAL_SHARDS);
+  // Ten sockets around the arch, empty until the player brings each piece back
+  const chip = new THREE.OctahedronGeometry(0.2, 0);
+  chip.scale(0.8, 1.7, 0.6);
+  const gems = new THREE.InstancedMesh(chip, new THREE.MeshBasicMaterial({ color: 0xffffff }), CONFIG.TOTAL_SHARDS);
   const o = new THREE.Object3D();
-  stoneAt.forEach(([x, h, z, th], i) => {
-    o.position.set(px + x, h + 0.55, pz + z);
-    o.rotation.set(0, th, 0);
+  for (let i = 0; i < CONFIG.TOTAL_SHARDS; i++) {
+    const a = Math.PI * (1.06 - ((i + 0.5) / CONFIG.TOTAL_SHARDS) * 1.12);
+    o.position.set(px + Math.cos(a) * 2.98, 3.0 + Math.sin(a) * 2.98, pz + 0.74);
+    o.rotation.set(0, 0, a - Math.PI / 2);
     o.updateMatrix();
     gems.setMatrixAt(i, o.matrix);
-  });
-  const dormant = new THREE.Color(0.012, 0.016, 0.022);
-  const lit = new THREE.Color(5.0, 1.9, 0.5);
+  }
+  const dormant = new THREE.Color(0.002, 0.002, 0.002);
+  const lit = new THREE.Color(0.30, 0.35, 0.33);
   for (let i = 0; i < CONFIG.TOTAL_SHARDS; i++) gems.setColorAt(i, dormant);
   gems.frustumCulled = false;
   parent.add(gems);
 
-  // Vortex + floor sigils share one shader and one draw
-  const uniforms = { uTime: atmo.uTime, uCorruption: atmo.uCorruption, uOpen: { value: 0 }, uLit: { value: 0 } };
-  const disc = new THREE.CircleGeometry(2.72, 56);
-  disc.translate(0, 3.0, 0);
-  const floor = new THREE.CircleGeometry(7.6, 72);
-  floor.rotateX(-Math.PI / 2);
-  floor.translate(0, 0.135, 0);
-  const g = merge([tint(disc, 0xffffff), tint(floor, 0x000000)]);
+  // The way out. Not a vortex: a road before sunrise, seen through the arch in true perspective
+  const uniforms = { uOpen: { value: 0 }, uTime: atmo.uTime, uGate: { value: new THREE.Vector2(px, pz) } };
+  const g = new THREE.CircleGeometry(2.72, 56);
+  g.translate(0, 3.0, 0);
   const mat = new THREE.ShaderMaterial({
     transparent: true,
-    depthWrite: false,
     side: THREE.DoubleSide,
-    blending: THREE.CustomBlending,
-    blendSrc: THREE.OneFactor,
-    blendDst: THREE.OneMinusSrcAlphaFactor,
     uniforms,
     vertexShader: /* glsl */ `
-      attribute vec3 color; varying vec2 vP; varying float vK; varying vec3 vW;
+      varying vec2 vP; varying vec3 vW;
       void main() {
-        vP = uv * 2.0 - 1.0; vK = color.r;
+        vP = uv * 2.0 - 1.0;
         vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz;
         gl_Position = projectionMatrix * viewMatrix * w;
       }`,
     fragmentShader: /* glsl */ `
-      varying vec2 vP; varying float vK; varying vec3 vW;
-      uniform float uTime; uniform float uCorruption; uniform float uOpen; uniform float uLit;
+      varying vec2 vP; varying vec3 vW;
+      uniform float uTime; uniform float uOpen; uniform vec2 uGate;
       float h2(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
       float n2(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
         return mix(mix(h2(i), h2(i + vec2(1, 0)), f.x), mix(h2(i + vec2(0, 1)), h2(i + vec2(1, 1)), f.x), f.y); }
-      float fbm(vec2 p) { float v = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { v += a * n2(p); p = mat2(1.6, 1.2, -1.2, 1.6) * p; a *= 0.5; } return v; }
-      float ring(float r, float at, float w) { return smoothstep(w, 0.0, abs(r - at)); }
+      float fbm(vec2 p) { float v = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { v += a * n2(p); p = mat2(1.6, 1.2, -1.2, 1.6) * p; a *= 0.5; } return v; }
       void main() {
-        float r = length(vP), a = atan(vP.y, vP.x);
-        if (r > 1.0) discard;
-        vec3 ember = mix(vec3(0.30, 0.62, 1.0), vec3(1.0, 0.30, 0.06), smoothstep(0.1, 0.6, uCorruption));
-        if (vK < 0.5) {
-          // Carved sigils on the paving, waking stone by stone
-          float an = a / 6.2831853;
-          float l = ring(r, 0.955, 0.006) + ring(r, 0.915, 0.004) + ring(r, 0.62, 0.006) + ring(r, 0.34, 0.006);
-          float spoke = abs(fract(an * 10.0 + 0.5) - 0.5) * r * 0.6283;
-          l += smoothstep(0.006, 0.0, spoke) * step(0.34, r) * step(r, 0.62);
-          float cell = floor(an * 40.0), fr = fract(an * 40.0);
-          float band = step(0.62, r) * step(r, 0.915);
-          vec2 gp = vec2(fr, (r - 0.65) / 0.23);
-          float gl = 0.0;
-          for (int i = 0; i < 3; i++) {
-            float s = h2(vec2(cell, float(i)));
-            float v = step(0.5, fract(s * 7.0));
-            float at = 0.25 + 0.5 * fract(s * 13.0);
-            gl += smoothstep(0.07, 0.0, abs(mix(gp.x, gp.y, v) - at)) * step(0.18, mix(gp.y, gp.x, v)) * step(mix(gp.y, gp.x, v), 0.82);
-          }
-          l += gl * band * step(0.35, h2(vec2(cell, 9.0)));
-          float worn = smoothstep(0.30, 0.60, fbm(vP * 6.0));
-          float p = 0.55 + 0.45 * sin(uTime * 1.3 - r * 7.0);
-          float k = l * worn * (0.035 + uLit * 0.85 + uOpen * 1.4) * p;
-          gl_FragColor = vec4(ember * k, 0.0);
-          return;
+        float r = length(vP);
+        float ragged = fbm(vP * 4.0 + uTime * 0.05) * 0.16;
+        float hole = smoothstep(0.0, 0.035, uOpen * 1.12 - r - ragged * (1.2 - uOpen));
+        if (hole < 0.004) discard;
+
+        vec3 rd = normalize(vW - cameraPosition);
+        // Heat-haze where the two airs meet, strongest at the edge
+        rd.xy += (vec2(n2(vP * 7.0 + uTime * 0.6), n2(vP * 7.0 - uTime * 0.5)) - 0.5) * 0.05 * smoothstep(0.55, 1.0, r);
+        float dz = max(abs(rd.z), 0.02);
+        vec3 mist = vec3(0.60, 0.655, 0.63);
+        float up = rd.y / dz;
+        vec3 col = mix(mist * 1.12, vec3(0.20, 0.255, 0.285), smoothstep(0.02, 0.85, up));
+        col += vec3(0.30, 0.17, 0.08) * exp(-abs(up - 0.03) * 16.0) * exp(-pow((rd.x / dz + 0.22) * 2.6, 2.0));
+
+        // Low hills and scrub dissolving into the mist
+        float ridge = 0.035 + 0.055 * fbm(vec2(rd.x / dz * 2.2 + 4.0, 1.0));
+        col = mix(col, mist * 0.74, smoothstep(0.012, -0.004, up - ridge) * 0.75);
+        float bush = 0.004 + 0.042 * fbm(vec2(rd.x / dz * 9.0, 7.0));
+        col = mix(col, mist * 0.42, smoothstep(0.006, -0.004, up - bush) * 0.7);
+
+        if (rd.y < 0.0) {
+          float t = (vW.y - 0.10) / -rd.y;
+          vec2 q = vec2(vW.x - uGate.x + rd.x * t, abs(rd.z) * t);
+          float x = abs(q.x + 0.4);
+          float fine = n2(q * vec2(34.0, 22.0)), wide = fbm(q * vec2(0.9, 0.35));
+          vec3 tar = vec3(0.055, 0.060, 0.062) * (0.65 + 0.6 * fine) * (0.7 + 0.6 * wide);
+          tar *= 1.0 - 0.5 * smoothstep(0.03, 0.0, abs(q.x + 0.4 - (fbm(vec2(q.y * 0.6, 3.0)) - 0.5) * 3.0)); // a long crack
+          float dash = step(fract(q.y / 7.0), 0.55) * smoothstep(0.075, 0.055, x) * smoothstep(0.25, 0.6, fine + wide * 0.5);
+          tar = mix(tar, vec3(0.42, 0.34, 0.13), dash);
+          tar = mix(tar, vec3(0.36), smoothstep(0.06, 0.04, abs(x - 3.0)) * smoothstep(0.3, 0.6, fine + wide * 0.4));
+          tar += mist * 0.30 * pow(1.0 - min(-rd.y, 1.0), 7.0) * smoothstep(0.40, 0.65, wide); // damp patches hold the sky
+          vec3 verge = mix(vec3(0.075, 0.066, 0.048), vec3(0.050, 0.062, 0.034), smoothstep(3.6, 4.6, x + wide)) * (0.5 + fine);
+          vec3 land = mix(tar, verge, smoothstep(3.2, 3.45, x + 0.25 * wide));
+          col = mix(land * 2.1, col, 1.0 - exp(-length(q) * 0.040));
         }
-        // Gate membrane: infalling smoke around a black core
-        float swirl = 1.6 / (r + 0.18) + uTime * (0.18 + uOpen * 0.55);
-        float c = cos(swirl), s = sin(swirl);
-        vec2 q = mat2(c, -s, s, c) * vP;
-        float smoke = fbm(q * 3.2 + fbm(q * 5.0 - uTime * 0.12) * 1.3);
-        float arms = pow(smoke, 2.2) * 3.2;
-        float rim = smoothstep(0.52, 0.98, r);
-        float core = smoothstep(0.46, 0.10, r);
-        float hot = pow(max(arms * (0.25 + rim), 0.0), 1.7);
-        vec3 open = mix(vec3(0.55, 0.05, 0.03), vec3(2.6, 0.80, 0.16), clamp(hot, 0.0, 1.0)) * hot * 1.6;
-        open += vec3(3.4, 1.35, 0.42) * pow(rim, 5.0) * (0.55 + smoke);
-        open *= 1.0 - core * 0.985;
-        // Something looks back from the core
-        float lid = smoothstep(0.050, 0.0, abs(vP.y) - 0.062 * (1.0 - pow(abs(vP.x) / 0.20, 2.0)) * smoothstep(0.75, 1.0, sin(uTime * 0.31)));
-        open += vec3(2.4, 0.5, 0.2) * lid * step(abs(vP.x), 0.19) * smoothstep(0.75, 1.0, sin(uTime * 0.31)) * smoothstep(0.018, 0.034, abs(vP.x)) * 0.7;
-        vec3 idle = ember * (pow(smoke, 3.0) * 0.10 + pow(rim, 4.0) * 0.05) * (0.25 + uCorruption);
-        float alpha = mix(0.35 * smoke + 0.12, 0.97, uOpen) * smoothstep(1.0, 0.95, r);
-        gl_FragColor = vec4(mix(idle, open, uOpen) * smoothstep(1.0, 0.95, r), alpha);
+
+        // Light poles walking away down one side
+        for (int i = 0; i < 6; i++) {
+          float d = 7.0 + float(i) * 15.0;
+          vec2 q = vec2(vW.x - uGate.x + rd.x / dz * d, vW.y + rd.y / dz * d);
+          float w = 0.006 * d * 0.12 + 0.01;
+          float pole = smoothstep(w, -w, abs(q.x - 4.7 - q.y * 0.012 * float(i - 2)) - 0.10) * step(q.y, 7.6) * step(0.1, q.y);
+          pole = max(pole, smoothstep(w, -w, abs(q.y - 7.0) - 0.06) * step(abs(q.x - 4.7), 0.95));
+          col = mix(col, mix(vec3(0.05, 0.052, 0.05), mist, 1.0 - exp(-d * 0.034)), pole);
+        }
+        // Someone is driving up, a long way off
+        vec2 far = vec2(rd.x / dz + 0.008, up + 0.012) ;
+        float lamp = exp(-length(far - vec2(0.0055, 0.0)) * 330.0) + exp(-length(far + vec2(0.0055, 0.0)) * 330.0);
+        col += vec3(1.0, 0.86, 0.60) * (lamp * 1.6 + exp(-length(far) * 34.0) * 0.20) * (0.85 + 0.15 * sin(uTime * 2.3));
+
+        float lip = smoothstep(0.80, 1.0, r / max(uOpen, 0.01));
+        gl_FragColor = vec4(col * 0.80 * (1.0 - lip * 0.45), hole);
       }`,
   });
   const mesh = new THREE.Mesh(g, mat);
@@ -160,7 +158,7 @@ export function buildPortal(b, parent, colliders) {
   mesh.renderOrder = 2;
   parent.add(mesh);
 
-  const light = new THREE.PointLight(0x7fa8e0, 0, 30, 1.6);
+  const light = new THREE.PointLight(0xc4d6cd, 0, 30, 1.6);
   light.position.set(px, 3.1, pz + 1.6);
   parent.add(light);
 

@@ -138,6 +138,12 @@ const SCENARIOS = {
     await g.advance(200);
     check('Tela de título', title.includes('ECOS DO VAZIO') && (await g.state('título')).screen === 'title');
     await g.shot('01-titulo');
+    const loud = (await g.debug('audio')).output;
+    await g.page.fill('#volume-range', '50');
+    await g.advance(16);
+    const half = (await g.debug('audio')).output;
+    const saved = await g.page.evaluate(() => localStorage.getItem('ecos-do-vazio:volume'));
+    check('Volume no menu abaixa o som e fica guardado', half > 0 && half < loud * 0.5 && saved === '0.5' && (await g.page.innerText('[data-role="volume-value"]')) === '50%', `${loud} para ${half}`);
 
     await g.page.waitForFunction(() => !window.__VOID_DEBUG__.audio().rendering, null, { timeout: 90000 });
     await g.start();

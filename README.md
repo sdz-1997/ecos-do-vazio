@@ -55,7 +55,7 @@ Treze criaturas, todas esculpidas e animadas em código. Elas enxergam (troncos 
 
 O casebre é seguro, mas não por muito tempo: quem fica lá dentro começa a ouvir batida na porta.
 
-No menu dá pra trocar **Sustos fortes** por **Sustos leves**.
+No menu e na pausa dá pra ajustar o **volume** (fica guardado) e trocar **Sustos fortes** por **Sustos leves**.
 
 ---
 

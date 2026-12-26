@@ -110,6 +110,8 @@ export function createGameState(quality = 'high') {
     screen: 'title',
     quality: resolvedQuality,
     muted: false,
+    /** 0 to 1, as shown in the menu */
+    volume: 1,
     /** false keeps the scares that jump at the camera out of the run */
     scares: true,
     elapsed: 0,

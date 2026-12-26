@@ -98,6 +98,15 @@ html, body {
 .menu__options { margin-top: 0.9rem; display: flex; flex-direction: column; align-items: flex-start; color: var(--worn); font-size: 1.15rem; }
 .menu .menu__options button, .menu .menu__options select { font: 400 1.15rem/1.4 var(--book); color: inherit; }
 .menu .menu__options select { color: var(--bone); padding: 0.14em 0.2em; }
+.menu__volume { display: flex; align-items: center; gap: 0.5em; }
+.menu__volume output { color: var(--bone); min-width: 2.8em; }
+#volume-range { appearance: none; -webkit-appearance: none; width: 9rem; height: 1.9rem; margin: 0; background: none; cursor: pointer; }
+#volume-range::-webkit-slider-runnable-track { height: 2px; background: linear-gradient(90deg, var(--bone) var(--fill, 100%), rgba(255, 255, 255, 0.25) var(--fill, 100%)); }
+#volume-range::-moz-range-track { height: 2px; background: rgba(255, 255, 255, 0.25); }
+#volume-range::-moz-range-progress { height: 2px; background: var(--bone); }
+#volume-range::-webkit-slider-thumb { -webkit-appearance: none; width: 7px; height: 18px; margin-top: -8px; border: 0; border-radius: 1px; background: var(--bone); }
+#volume-range::-moz-range-thumb { width: 7px; height: 18px; border: 0; border-radius: 1px; background: var(--bone); }
+#volume-range:focus-visible { outline: 1px solid var(--bone); outline-offset: 2px; }
 .menu select option { background: #14120f; color: var(--bone); }
 
 .aside {

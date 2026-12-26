@@ -68,6 +68,7 @@ const CONTROLS =
  *   onRestart?: Function,
  *   onQualityChange?: Function,
  *   onMuteToggle?: Function,
+ *   onVolumeChange?: (value: number) => void,
  *   onCloseLore?: Function,
  * }} actions
  */
@@ -121,6 +122,10 @@ export function createUI(rootEl, eventBus, actions = {}) {
                 <option value="low">baixa</option>
               </select>
             </label>
+            <label class="menu__volume">Volume
+              <input id="volume-range" type="range" min="0" max="100" step="5" value="100" />
+              <output for="volume-range" data-role="volume-value">100%</output>
+            </label>
             <button id="mute-btn" type="button" aria-pressed="false">Som ligado</button>
             <button id="scares-btn" type="button" aria-pressed="true">Sustos fortes</button>
           </div>
@@ -172,6 +177,8 @@ export function createUI(rootEl, eventBus, actions = {}) {
   const refs = {
     fxDamage: q('.fx-damage'),
     muteBtn: q('#mute-btn'),
+    volume: q('#volume-range'),
+    volumeValue: role('volume-value'),
     hudLayer: q('.hud-layer'),
     task: role('task'),
     count: role('count'),
@@ -346,6 +353,8 @@ export function createUI(rootEl, eventBus, actions = {}) {
       cache.screen = screen;
       refs.titleOverlay.classList.toggle('is-hidden', screen !== 'title');
       refs.toasts.classList.toggle('is-hidden', screen !== 'playing');
+      // A slider that keeps the focus would swallow the walking keys
+      if (screen === 'playing' && rootEl.contains(document.activeElement)) document.activeElement.blur();
       refs.hudLayer.classList.toggle('is-hidden', screen !== 'playing');
       refs.pauseOverlay.classList.toggle('is-hidden', screen !== 'paused');
       refs.endOverlay.classList.toggle(
@@ -405,6 +414,14 @@ export function createUI(rootEl, eventBus, actions = {}) {
     if (state.quality && cache.quality !== state.quality) {
       cache.quality = state.quality;
       refs.qualitySelect.value = state.quality;
+    }
+
+    if (cache.volume !== state.volume) {
+      cache.volume = state.volume;
+      const percent = Math.round(state.volume * 100);
+      refs.volume.value = String(percent);
+      refs.volume.style.setProperty('--fill', `${percent}%`);
+      refs.volumeValue.textContent = `${percent}%`;
     }
 
     // Sync mute button
@@ -557,6 +574,7 @@ export function createUI(rootEl, eventBus, actions = {}) {
   const onResumeClick = () => actions.onResume?.();
   const onRestartClick = () => actions.onRestart?.();
   const onPlayAgainClick = () => actions.onRestart?.();
+  const onVolumeInput = () => actions.onVolumeChange?.(Number(refs.volume.value) / 100);
   const onMuteClick = () => actions.onMuteToggle?.();
   const onCloseLoreClick = () => actions.onCloseLore?.();
   const onQualityChange = (event) => actions.onQualityChange?.(event.target.value);
@@ -570,6 +588,7 @@ export function createUI(rootEl, eventBus, actions = {}) {
   refs.skipBtn.addEventListener('click', endIntro);
   refs.introLine.addEventListener('click', introNext);
   refs.muteBtn.addEventListener('click', onMuteClick);
+  refs.volume.addEventListener('input', onVolumeInput);
   refs.closeLoreBtn.addEventListener('click', onCloseLoreClick);
   refs.qualitySelect.addEventListener('change', onQualityChange);
 
@@ -599,6 +618,7 @@ export function createUI(rootEl, eventBus, actions = {}) {
     refs.restartBtn.removeEventListener('click', onRestartClick);
     refs.playAgainBtn.removeEventListener('click', onPlayAgainClick);
     refs.muteBtn.removeEventListener('click', onMuteClick);
+    refs.volume.removeEventListener('input', onVolumeInput);
     refs.closeLoreBtn.removeEventListener('click', onCloseLoreClick);
     refs.qualitySelect.removeEventListener('change', onQualityChange);
 

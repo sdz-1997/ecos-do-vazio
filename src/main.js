@@ -318,6 +318,26 @@ function initGame() {
   window.addEventListener('pointerdown', wakeAudio, { once: true });
   window.addEventListener('keydown', wakeAudio, { once: true });
 
+  /** The chosen volume outlives the page; storage may be blocked inside an iframe. */
+  const VOLUME_KEY = 'ecos-do-vazio:volume';
+  function setVolume(value, save = true) {
+    state.volume = Math.min(1, Math.max(0, Number(value) || 0));
+    soundEngine.setVolume(state.volume);
+    if (!save) return;
+    if (state.muted && state.volume > 0) toggleMute();
+    try {
+      localStorage.setItem(VOLUME_KEY, String(state.volume));
+    } catch {
+      // Not remembered next time, nothing else changes
+    }
+  }
+  try {
+    const saved = localStorage.getItem(VOLUME_KEY);
+    if (saved !== null) setVolume(saved, false);
+  } catch {
+    // Storage blocked: start at full volume
+  }
+
   function toggleMute() {
     state.muted = !state.muted;
     soundEngine.setMuted(state.muted);
@@ -342,6 +362,7 @@ function initGame() {
     onRestart: restartGame,
     onQualityChange: onQualitySelected,
     onMuteToggle: toggleMute,
+    onVolumeChange: setVolume,
     onCloseLore: closeLore,
     onWake: wakeAgain,
     onScaresToggle: () => {
@@ -916,6 +937,7 @@ function initGame() {
         screen: state.screen,
         quality: state.quality,
         muted: state.muted,
+        volume: state.volume,
         elapsed: state.elapsed,
         fps: state.fps,
         drawCalls: state.drawCalls,

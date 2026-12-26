@@ -48,6 +48,7 @@ export function createSoundEngine(eventBus) {
   let ctx = null;
   let bus = null;
   let muted = false;
+  let volume = 1;
   let disposed = false;
 
   const ear = { x: 0, y: 1.7, z: 0, yaw: 0 };
@@ -120,6 +121,9 @@ export function createSoundEngine(eventBus) {
     return g;
   };
 
+  /** Squared, so half way on the slider sounds like half as loud. */
+  const loudnessNow = () => (muted ? 0 : MASTER * volume * volume);
+
   function buildMixer() {
     const limiter = ctx.createDynamicsCompressor();
     limiter.threshold.value = -9;
@@ -129,7 +133,7 @@ export function createSoundEngine(eventBus) {
     limiter.release.value = 0.16;
     limiter.connect(ctx.destination);
 
-    const master = gainNode(muted ? 0 : MASTER, limiter);
+    const master = gainNode(loudnessNow(), limiter);
     // Everything outside passes through the cabin wall when the player is behind it
     const wall = ctx.createBiquadFilter();
     wall.type = 'lowpass';
@@ -192,7 +196,13 @@ export function createSoundEngine(eventBus) {
 
   function setMuted(next) {
     muted = Boolean(next);
-    if (bus) glide(bus.master.gain, muted ? 0 : MASTER, 0.05);
+    if (bus) glide(bus.master.gain, loudnessNow(), 0.05);
+  }
+
+  /** @param {number} next 0 to 1 */
+  function setVolume(next) {
+    volume = clamp(Number(next) || 0, 0, 1);
+    if (bus) glide(bus.master.gain, loudnessNow(), 0.05);
   }
 
   // --- Playback -------------------------------------------------------------
@@ -613,7 +623,7 @@ export function createSoundEngine(eventBus) {
 
   /** For automated checks: what is loaded and what is sounding right now. */
   function inspect() {
-    return { ready: bank.size, rendering: Boolean(worker) || recorded < 0, recorded, context: ctx?.state ?? 'none', voices: voices.map((v) => v.name), heard: Object.fromEntries(heard), beds: Object.fromEntries([...beds].map(([k, b]) => [k, +b.last.toFixed(3)])) };
+    return { output: loudnessNow(), ready: bank.size, rendering: Boolean(worker) || recorded < 0, recorded, context: ctx?.state ?? 'none', voices: voices.map((v) => v.name), heard: Object.fromEntries(heard), beds: Object.fromEntries([...beds].map(([k, b]) => [k, +b.last.toFixed(3)])) };
   }
 
   /** Torches that crackle: [{ x, z }] */
@@ -621,5 +631,5 @@ export function createSoundEngine(eventBus) {
     flames = list;
   }
 
-  return { init, update, setMuted, setFlames, dispose, inspect };
+  return { init, update, setMuted, setVolume, setFlames, dispose, inspect };
 }

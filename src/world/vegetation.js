@@ -759,7 +759,7 @@ export function createGroundCover(renderer, parent, ground) {
       { // Most are long dead, a few still hold colour
         float a = fract(vRnd * 91.7), b = fract(vRnd * 37.9);
         float l = dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1));
-        diffuseColor.rgb = mix(vec3(l) * vec3(1.05, 0.72, 0.50), diffuseColor.rgb * vec3(0.95, 0.72, 0.62), 0.25 + 0.75 * a * a);
+        diffuseColor.rgb = mix(vec3(l) * vec3(1.05, 0.78, 0.55), diffuseColor.rgb * vec3(0.92, 0.76, 0.62), 0.25 + 0.75 * a * a);
         diffuseColor.rgb *= mix(0.10, 1.35, b * b * b); }`);
   };
   const leaves = groundCover(parent, ground, { geo: leaf, count: 34000, span: 20, mat: leafMat, key: 'leaf', leaf: true, seed: 71 });

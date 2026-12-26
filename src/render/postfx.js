@@ -464,7 +464,7 @@ export function createPostFX(renderer) {
     for (let i = 0; i < 4; i++) {
       const l = lamps[i];
       u.uLampP.value[i].set(l.position.x, l.position.y, l.position.z, l.userData.haze);
-      u.uLampC.value[i].set(l.color.r, l.color.g, l.color.b).multiplyScalar(l.intensity * 0.0017);
+      u.uLampC.value[i].set(l.color.r, l.color.g, l.color.b).multiplyScalar(l.intensity * 0.0013);
     }
     pass(scatterMat, scatterRT);
 

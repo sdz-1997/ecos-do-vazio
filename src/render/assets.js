@@ -16,7 +16,7 @@ const files = import.meta.glob('../assets/tex/*.webp', { eager: true, query: '?u
 
 // size, tint (linear multiplier) and whether the extra channel is height
 const SURFACES = {
-  litter: { size: 2048, tint: [0.44, 0.33, 0.27], ground: true },
+  litter: { size: 2048, tint: [0.35, 0.285, 0.235], ground: true },
   moss: { size: 1024, tint: [0.95, 0.90, 0.85], ground: true },
   mud: { size: 2048, tint: [0.42, 0.36, 0.31], ground: true },
   rock: { size: 1024, tint: [0.60, 0.58, 0.55], ground: true },
